@@ -40,12 +40,50 @@ def retrieval_report(conn, qs: list[dict], k: int) -> dict:
     return report
 
 
-def run_pipeline(conn, graph, q: str, k: int, model: str) -> tuple[str, list[str]]:
+def run_pipeline(conn, graph, q: str, k: int, model: str) -> tuple[str, list[str], list]:
     if graph is None:
         ids = search.search(conn, q, k)
-        return generate.generate_answer(q, generate.fetch(conn, ids), model), ids
+        return generate.generate_answer(q, generate.fetch(conn, ids), model), ids, []
     s = graph.invoke({"question": q})
-    return s["answer"], s["chunk_ids"]
+    return s["answer"], s["chunk_ids"], s["trace"]
+
+
+def component_report(results: list[dict], golden: dict[int, dict]) -> dict:
+    """Agent components, from the traces + gold labels.
+
+    grader: each grade call vs the truth "a gold chunk is among the graded
+    chunks" (out-of-scope questions: never). rescue: first search had no gold,
+    a later one did. unneeded retry: a rewrite although the first search had gold.
+    """
+    conf = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
+    rescued = failed_first = unneeded = retries = 0
+    ms: dict[str, list[int]] = {}
+    for r in results:
+        gold = set(golden[r["n"]]["gold"])
+        searches = [t["out"]["chunk_ids"] for t in r["trace"] if t["node"] == "retrieve"]
+        ids = []
+        for t in r["trace"]:
+            ms.setdefault(t["node"], []).append(t["ms"])
+            if t["node"] == "retrieve":
+                ids = t["out"]["chunk_ids"]
+            elif t["node"] == "grade":
+                truth, said = bool(gold & set(ids)), t["out"]["relevant"]
+                conf[("t" if truth == said else "f") + ("p" if said else "n")] += 1
+        if gold and not gold & set(searches[0]):
+            failed_first += 1
+            rescued += any(gold & set(x) for x in searches[1:])
+        retries += len(searches) - 1
+        unneeded += len(searches) > 1 and bool(gold & set(searches[0]))
+    print(f"""
+AGENT COMPONENTS  (from traces)
+  grader        TP {conf['tp']}  FP {conf['fp']}  FN {conf['fn']}  TN {conf['tn']}   """
+          f"""(P = "relevant"; truth = gold chunk among graded chunks)
+  retries       {retries}, unneeded {unneeded} (first search already had gold)
+  rescue        {rescued}/{failed_first} first searches without gold fixed by rewrite
+  time per node """ + ", ".join(f"{n} {np.mean(v) / 1000:.1f}s" for n, v in ms.items()))
+    return {"grader": conf, "retries": retries, "unneeded_retries": unneeded,
+            "rescued": rescued, "failed_first_search": failed_first,
+            "node_seconds": {n: round(float(np.mean(v)) / 1000, 2) for n, v in ms.items()}}
 
 
 def main() -> None:
@@ -81,9 +119,9 @@ def main() -> None:
         for q in qs:
             generate.USAGE.update(calls=0, prompt_tokens=0, output_tokens=0)
             t0 = time.perf_counter()
-            answer, ids = run_pipeline(conn, graph, q["question"], args.k, args.model)
+            answer, ids, trace = run_pipeline(conn, graph, q["question"], args.k, args.model)
             r = {"n": q["n"], "in_scope": q["in_scope"], "question": q["question"],
-                 "answer": answer, "retrieved": ids, "seconds": round(time.perf_counter() - t0, 1),
+                 "answer": answer, "retrieved": ids, "trace": trace, "seconds": round(time.perf_counter() - t0, 1),
                  **{f"answer_{k}": v for k, v in generate.USAGE.items()}}
             cited = metrics.citations(answer)
             r.update(refused=generate.is_refusal(answer), cited=cited,
@@ -129,6 +167,8 @@ def main() -> None:
                                              for r in results])),
         "llm_calls_mean": float(np.mean([r["answer_calls"] for r in results])),
     }
+    if graph is not None:
+        summary["components"] = component_report(results, {q["n"]: q for q in qs})
     run.update(summary=summary, questions=results)
     s = summary
     print(f"""

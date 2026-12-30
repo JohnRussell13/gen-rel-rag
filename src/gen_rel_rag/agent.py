@@ -47,7 +47,7 @@ class State(TypedDict, total=False):
     relevant: bool
     attempts: int
     answer: str
-    steps: list[str]  # node names this turn, for display/debugging
+    trace: list[dict]  # this turn, one record per node: {node, ms, out}
     history: Annotated[list[dict], operator.add]  # [{q, a}], appended each turn
 
 
@@ -72,9 +72,25 @@ GRADE_SCHEMA = {
 }
 
 
+def traced(name: str, fn):
+    """Wrap a node: time it and append {node, ms, out} to state["trace"].
+
+    `out` is what the node returned (minus history); a node's input is the
+    output of the nodes before it, so the trace alone replays the whole turn.
+    """
+    def node(s: State) -> State:
+        t0 = time.perf_counter()
+        out = fn(s)
+        rec = {"node": name, "ms": round((time.perf_counter() - t0) * 1000),
+               "out": {k: v for k, v in out.items() if k != "history"}}
+        prev = [] if name == "condense" else s.get("trace", [])  # condense starts a turn
+        return {**out, "trace": prev + [rec]}
+    return node
+
+
 def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
     def condense(s: State) -> State:
-        base = {"attempts": 0, "steps": ["condense"]}
+        base = {"attempts": 0}
         if not s.get("history"):
             return {**base, "standalone": s["question"], "query": s["question"]}
         past = "\n".join(f"Q: {t['q']}\nA: {t['a']}" for t in s["history"][-3:])
@@ -86,7 +102,7 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
 
     def retrieve(s: State) -> State:
         ids = search.search(conn, s["query"], top_k)
-        return {"chunk_ids": ids, "steps": s["steps"] + ["retrieve"]}
+        return {"chunk_ids": ids}
 
     def grade(s: State) -> State:
         chunks = generate.fetch(conn, s["chunk_ids"])
@@ -94,20 +110,18 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
             {"role": "system", "content": GRADE},
             {"role": "user", "content": generate.build_prompt(s["standalone"], chunks)},
         ], model, format=GRADE_SCHEMA))
-        return {"relevant": bool(verdict.get("relevant")), "steps": s["steps"] + ["grade"]}
+        return {"relevant": bool(verdict.get("relevant"))}
 
     def rewrite(s: State) -> State:
         query = generate.llm([
             {"role": "system", "content": REWRITE},
             {"role": "user", "content": s["standalone"]},
         ], model)
-        return {"query": query, "attempts": s["attempts"] + 1,
-                "steps": s["steps"] + [f"rewrite: {query!r}"]}
+        return {"query": query, "attempts": s["attempts"] + 1}
 
     def answer(s: State) -> State:
         text = generate.generate_answer(s["standalone"], generate.fetch(conn, s["chunk_ids"]), model)
-        return {"answer": text, "steps": s["steps"] + ["generate"],
-                "history": [{"q": s["standalone"], "a": text}]}
+        return {"answer": text, "history": [{"q": s["standalone"], "a": text}]}
 
     def after_grade(s: State) -> str:
         if s["relevant"]:
@@ -117,7 +131,7 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
     g = StateGraph(State)
     for name, fn in [("condense", condense), ("retrieve", retrieve), ("grade", grade),
                      ("rewrite", rewrite), ("generate", answer)]:
-        g.add_node(name, fn)
+        g.add_node(name, traced(name, fn))
     g.add_edge(START, "condense")
     g.add_edge("condense", "retrieve")
     g.add_edge("retrieve", "grade")
@@ -148,7 +162,11 @@ def main() -> None:
             print(f"\n{s['answer']}\n")
             if s["standalone"] != q:
                 print(f"  (understood as: {s['standalone']})")
-            print(f"  steps: {' -> '.join(s['steps'])}   [{time.perf_counter() - t0:.0f}s]")
+            steps = [f"{r['node']} ({r['ms'] / 1000:.0f}s)"
+                     + (f" {r['out']['query']!r}" if r["node"] == "rewrite" else "")
+                     + (f" {r['out']['relevant']}" if r["node"] == "grade" else "")
+                     for r in s["trace"]]
+            print(f"  steps: {' -> '.join(steps)}   [{time.perf_counter() - t0:.0f}s]")
             print("  sources:", ", ".join(s["chunk_ids"]))
 
 
