@@ -14,6 +14,8 @@ dependencies = [
 [project.scripts]
 grr-chunk = "gen_rel_rag.chunk:main"
 grr-ingest = "gen_rel_rag.ingest:main"
+grr-search = "gen_rel_rag.search:main"
+grr-eval = "gen_rel_rag.evaluate:main"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]
