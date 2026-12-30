@@ -2,6 +2,7 @@
 
     docker compose up -d graph          # Neo4j Browser at http://localhost:7474
     uv run grr-graph load               # data/chunks.jsonl -> Neo4j (full rebuild)
+    uv run grr-graph summarize          # LLM: chunk names, section and chapter summaries
 
 Model (Cypher notation):
 
@@ -14,6 +15,15 @@ Topic hierarchy, drilled into with HAS (topic -> subtopic -> term):
     (:Chapter {name, order})-[:HAS]->(:Section {name, order})-[:HAS]->(:Term)
         each term under the section (or chapter intro) that defines it
 
+LLM text (grr-graph summarize, cached in data/graph_llm.json by content hash, so
+only new or changed items cost a call; load re-applies the cache):
+
+    Chunk.name        a short title for items the author left untitled (comments,
+                      unnamed theorems, ...); titled items and definitions keep the
+                      author's title / "Def: <terms>" (chunk_names), which were better
+    Section.summary   2-3 sentences from the section's chunks
+    Chapter.summary   from its section summaries and its "why this chapter" box
+
 Leiden communities (GraphRAG-style) were tried and dropped: on these notes they
 mostly rediscovered the chapters, and their lower levels had no meaningful topic.
 
@@ -24,6 +34,7 @@ the term itself, or a readable chunk name (chunk_names).
 """
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -134,6 +145,106 @@ def load(chunks_path: Path) -> None:
     print(f"loaded {len(rows['terms'])} terms, {len(rows['chunks'])} chunks, "
           f"{len(rows['defines'])} DEFINES, {len(rows['uses'])} chunk USES, "
           f"{len(rows['term_uses'])} term USES into {URI}")
+    if CACHE.exists():
+        apply_llm(json.loads(CACHE.read_text()))
+
+
+# --- LLM names and summaries ---
+
+CACHE = Path("data/graph_llm.json")
+
+CHUNK_NAME = """You give titles to items from lecture notes on general relativity and
+differential geometry. Write a short title for the item below: 2 to 6 words, plain
+English, no LaTeX, no quotes, no item number. Output only the title."""
+
+SECTION_SUMMARY = """You summarise lecture notes on general relativity and differential
+geometry. Summarise the section below in 2 or 3 sentences: what it defines or proves and
+what it is used for. Plain English, no LaTeX. Output only the summary."""
+
+CHAPTER_SUMMARY = """You summarise lecture notes on general relativity and differential
+geometry. From the chapter's motivation and its section summaries below, summarise the
+chapter in 3 or 4 sentences: what it builds and why the notes need it. Plain English,
+no LaTeX. Output only the summary."""
+
+
+def _hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+def _plain(text: str) -> str:
+    """Drop inline-math dollar signs the model sometimes writes despite the prompt."""
+    return text.replace("$", "").strip()
+
+
+def _one_line(text: str, limit: int) -> str:
+    text = text.strip().splitlines()[0].strip().strip('"*').strip()
+    return text[:limit]
+
+
+def _cached(cache: dict, key: str, source: str, make) -> str:
+    """cache[key] if made from the same source text, else make() and remember it."""
+    h = _hash(source)
+    if cache.get(key, {}).get("hash") != h:
+        cache[key] = {"hash": h, "text": make()}
+    return cache[key]["text"]
+
+
+def summarize(chunks_path: Path, model: str) -> dict:
+    from . import generate
+
+    chunks = [json.loads(line) for line in chunks_path.open()]
+    cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
+    names, sections, chapters = (cache.setdefault(k, {}) for k in ("chunks", "sections", "chapters"))
+    ask = lambda system, text: generate.llm(  # noqa: E731
+        [{"role": "system", "content": system}, {"role": "user", "content": text}], model)
+
+    def save():
+        CACHE.write_text(json.dumps(cache, indent=1, ensure_ascii=False))
+
+    todo = [c for c in chunks if (c["defines"] or c["uses"])
+            and not c["defines"] and not (c["title"] and c["title"] != "Aside")]
+    for i, c in enumerate(todo, 1):
+        source = c["text"][:2000]
+        _cached(names, c["id"], source, lambda: _one_line(_plain(ask(CHUNK_NAME, source)), 80))
+        if i % 20 == 0:
+            save()
+            print(f"  chunk names {i}/{len(todo)}", flush=True)
+
+    notes = [c for c in chunks if c["file"].startswith("notes/")]
+    by_section: dict[tuple[str, str], list[dict]] = {}
+    for c in notes:
+        if c["section"]:
+            by_section.setdefault((c["chapter"], c["section"]), []).append(c)
+    for (chapter, section), cs in by_section.items():
+        source = f"Section: {section} (chapter: {chapter})\n\n" + "\n\n".join(
+            c["text"][:600] for c in cs)[:10000]
+        _cached(sections, f"{chapter} / {section}", source, lambda: _plain(ask(SECTION_SUMMARY, source)))
+    save()
+    print(f"  section summaries {len(by_section)}", flush=True)
+
+    for chapter in dict.fromkeys(c["chapter"] for c in notes):
+        why = next((c["text"] for c in notes if c["chapter"] == chapter and c["kind"] == "why"), "")
+        parts = [f"- {se}: {sections[f'{ch} / {se}']['text']}" for ch, se in by_section if ch == chapter]
+        if not parts and not why:
+            continue
+        source = f"Chapter: {chapter}\nMotivation: {why}\n\nSections:\n" + "\n".join(parts)
+        _cached(chapters, chapter, source, lambda: _plain(ask(CHAPTER_SUMMARY, source)))
+    save()
+    print(f"  chapter summaries {len(chapters)}", flush=True)
+    apply_llm(cache)
+    return cache
+
+
+def apply_llm(cache: dict) -> None:
+    """Write cached LLM names and summaries onto the graph's nodes."""
+    rows = lambda part: [{"key": k, "text": v["text"]} for k, v in cache.get(part, {}).items()]  # noqa: E731
+    with driver() as d:
+        d.execute_query("UNWIND $rows AS r MATCH (c:Chunk {id: r.key}) SET c.name = r.text",
+                        {"rows": rows("chunks")})
+        d.execute_query("UNWIND $rows AS r MATCH (s:Section) WHERE s.chapter + ' / ' + s.name = r.key "
+                        "SET s.summary = r.text", {"rows": rows("sections")})
+        d.execute_query("UNWIND $rows AS r MATCH (c:Chapter {name: r.key}) SET c.summary = r.text",
+                        {"rows": rows("chapters")})
 
 
 def main() -> None:
@@ -142,9 +253,14 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("load", help="data/chunks.jsonl -> Neo4j (full rebuild)")
     p.add_argument("chunks", nargs="?", default="data/chunks.jsonl", type=Path)
+    p = sub.add_parser("summarize", help="LLM chunk names + section/chapter summaries (cached)")
+    p.add_argument("chunks", nargs="?", default="data/chunks.jsonl", type=Path)
+    p.add_argument("--model", default=os.environ.get("GRR_CHAT_MODEL", "qwen2.5:3b"))
     args = ap.parse_args()
     if args.cmd == "load":
         load(args.chunks)
+    elif args.cmd == "summarize":
+        summarize(args.chunks, args.model)
 
 
 if __name__ == "__main__":

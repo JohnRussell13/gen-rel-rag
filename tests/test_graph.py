@@ -38,3 +38,13 @@ def test_structure_puts_terms_under_their_section_or_chapter():
     assert s["chapters"] == [{"name": "Topology", "order": 1}]
     assert s["sections"] == [{"chapter": "Topology", "name": "Spaces", "order": 1}]
     assert [p["term"] for p in s["term_parents"]] == ["set", "open set"]
+
+
+def test_llm_cache_reuses_text_until_the_source_changes():
+    from gen_rel_rag.graph import _cached
+    cache, calls = {}, []
+    make = lambda: calls.append(1) or f"title {len(calls)}"  # noqa: E731
+    assert _cached(cache, "c1", "text A", make) == "title 1"
+    assert _cached(cache, "c1", "text A", make) == "title 1"  # cached: no new call
+    assert _cached(cache, "c1", "text B", make) == "title 2"  # source changed
+    assert len(calls) == 2
