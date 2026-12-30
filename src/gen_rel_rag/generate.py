@@ -6,13 +6,14 @@ to say "Not in the notes." when the chunks don't contain the answer.
 """
 
 import argparse
+import contextlib
 import os
 import re
 import time
 
 import ollama
 
-from . import db, search
+from . import db, search, tracing
 
 MODEL = os.environ.get("GRR_CHAT_MODEL", "qwen2.5:3b")
 NOT_FOUND = "Not in the notes."
@@ -125,9 +126,18 @@ def main() -> None:
     ap.add_argument("--model", default=MODEL)
     args = ap.parse_args()
 
-    with db.connect() as conn:
+    tracing.setup()
+    # Root span for the whole ask, so Phoenix shows question, sources and answer
+    # together, with the LLM span from llm() nested under it.
+    root = _tracer.start_as_current_span("grr-ask") if _tracer else contextlib.nullcontext()
+    with db.connect() as conn, root as span:
         r = answer(conn, args.question, args.top_k, args.model,
                    mode=args.mode, kinds=args.kinds, source=args.source)
+        if span is not None and span.is_recording():
+            span.set_attribute("openinference.span.kind", "CHAIN")
+            span.set_attribute("input.value", args.question)
+            span.set_attribute("output.value", r["answer"])
+            span.set_attribute("grr.retrieved", r["retrieved"])  # our own key: chunk ids
     print(r["answer"], "\n")
     print("retrieved:", *r["retrieved"], sep="\n  ")
     print(f"\n{r['model']}: retrieve {r['retrieve_s']}s, generate {r['generate_s']}s")
