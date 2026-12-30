@@ -25,6 +25,7 @@ boxes are what scale (many users, many documents) would add.*
 | API | FastAPI `POST /ask` (agent or plain, `thread_id` for follow-ups), `GET /health`. | `api.py` (`grr-api`) |
 | Traces | OpenTelemetry → Phoenix: one span per graph node and per LLM call (prompt, output, tokens). | `tracing.py` |
 | Evals | Golden set as a Phoenix dataset; every setup is a Phoenix experiment, scored per question. | `experiments.py` (`grr-exp`) |
+| Term graph | The notes mark every defined term (`\defterm`) and every later use (`\useterm`). Neo4j holds the resulting graph (228 terms, 723 "uses" edges) under the chapter → section hierarchy, for visual exploration and, later, graph-based retrieval. | `graph.py` (`grr-graph`) |
 
 ## Evaluation
 
@@ -54,6 +55,11 @@ history), 3 vague questions and 5 that the notes do not cover, which must be ref
   first upgrade; here the evals are a working pipeline, not a final verdict.
 - **The grader must not refuse.** A strict small grader rejected good chunks; letting it only
   trigger a retry, and letting the generator refuse, fixed refusals of answerable follow-ups.
+- **Leiden communities lost to the author's chapters.** GraphRAG groups terms with Leiden
+  community detection. On these notes it found 8 top communities (modularity 0.53) that mostly
+  rediscovered the chapters, and its lower levels had no meaningful topic. Notes written with
+  care already carry their topic hierarchy, so the graph uses chapter → section → term; Leiden
+  is for corpora without one.
 - **Incomplete gold labels look like grader errors.** A "false positive" turned out to be a
   correct chunk missing from the gold list, which is why the golden set lists every answering chunk.
 
@@ -86,6 +92,18 @@ uv run --group tracing --group ragas grr-exp answers --pipeline agent
 uv run --group tracing grr-exp summary                 # the table above
 ```
 
+Term graph (Neo4j Browser at http://localhost:7474, user `neo4j`, password `grr-graph`):
+
+```bash
+docker compose up -d graph
+uv run grr-graph load                                  # data/chunks.jsonl -> Neo4j
+```
+
+```cypher
+MATCH (c:Chapter) RETURN c ORDER BY c.order            // double-click to drill down
+MATCH p = (:Term {name: 'geodesic'})-[:USES*]->(:Term) RETURN p   // all prerequisites
+```
+
 The reranker needs `--group rerank` (fastembed, about 1 GB model download on first use).
 Tests: `uv run --group dev pytest`.
 
@@ -98,6 +116,7 @@ src/gen_rel_rag/
   generate.py agent.py api.py           answering: plain, LangGraph agent, FastAPI
   tracing.py                            Phoenix / OpenTelemetry
   experiments.py metrics.py             evals: Phoenix experiments, metric formulas
+  graph.py                              term graph in Neo4j
 tests/                                  unit tests (no database or model needed)
 docs/architecture.png
 ```
