@@ -41,18 +41,44 @@ history), 3 vague questions and 5 that the notes do not cover, which must be ref
 
 **Results** on the 35-question set (`qwen2.5:3b` answering and judging, CPU only):
 
-*Experiments are running; the table follows in a later commit. `grr-exp summary` prints it.*
+Retrieval (30 answerable questions; median time per question):
+
+| Search | hit@5 | recall@5 | precision@5 | MRR | nDCG@5 | time |
+|---|---|---|---|---|---|---|
+| dense (vectors) | **0.93** | **0.81** | **0.33** | 0.71 | 0.67 | 0.03 s |
+| sparse (full-text) | 0.67 | 0.52 | 0.23 | 0.54 | 0.46 | <0.01 s |
+| hybrid (RRF) | 0.83 | 0.69 | 0.29 | 0.65 | 0.59 | 0.03 s |
+| hybrid + rerank | 0.87 | 0.72 | 0.30 | **0.75** | **0.67** | 5.6 s |
+
+Answers (all 35 questions; Ragas metrics over the 30 answerable ones):
+
+| Pipeline | refusal ok | similarity | gold in sources | cites gold | faithfulness | context recall | LLM calls | tokens | time |
+|---|---|---|---|---|---|---|---|---|---|
+| plain (search + answer) | 1.00 | 0.86 | 0.83 | 0.53 | 0.61 | 0.77 | 1.0 | 990 | 19 s |
+| agent | 1.00 | 0.87 | 0.87 | 0.67 | 0.59 | 0.83 | 2.6 | 2253 | 38 s |
+| agent + retry fix | 0.97 | 0.87 | 0.87 | 0.66 | — | — | 2.5 | 1989 | 40 s |
+
+Agent components: the grader was right on 30 of 35 questions (24 true positives, 6 true
+negatives, 3 false positives, 2 false negatives). 8 questions triggered a retry: 6 found nothing
+new and 2 were unneeded. The retry fix skips the second grade when the retry returns the same
+chunks, which cut tokens by 12% without changing answer quality (one more refusal is within the
+noise of 35 questions). The similarity floor (mean similarity between unrelated golden answers) is 0.70.
 
 ## Findings
 
 - **Hybrid search did not beat dense alone** on these notes: the keyword side has no IDF
-  (`ts_rank`, not BM25) and pulls in example chunks that share words.
-- **The reranker reorders but cannot raise recall.** On the first golden set it moved two gold
-  chunks up and two down (MRR 0.74 → 0.76) for 4.6 s per question instead of 29 ms; 50
+  (`ts_rank`, not BM25) and pulls in example chunks that share words. Dense alone has the best
+  recall; a true BM25 keyword side is the obvious next experiment.
+- **The reranker improves ranking, at a price.** On the 35-question set it lifts MRR from 0.65 to
+  0.75 (the first answering chunk moves up), but barely recall, and costs 5.6 s per question
+  instead of 30 ms. On the first 10 questions the gain was within noise (0.74 → 0.76) and 50
   candidates instead of 20 changed nothing but the time. It stays an optional mode.
 - **A 3B judge is the weak link.** Our first hand-written judge and Ragas disagreed by 0.42 on
   average on faithfulness, and Ragas is not deterministic with it. A larger judge would be the
   first upgrade; here the evals are a working pipeline, not a final verdict.
+- **The agent beats the plain pipeline where it matters**: it cites a gold chunk in 67% of
+  answers vs 53%, and the follow-up questions only work with its condense step, for 2.6× the
+  LLM calls.
 - **The grader must not refuse.** A strict small grader rejected good chunks; letting it only
   trigger a retry, and letting the generator refuse, fixed refusals of answerable follow-ups.
 - **Leiden communities lost to the author's chapters.** GraphRAG groups terms with Leiden
