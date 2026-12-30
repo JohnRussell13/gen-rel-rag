@@ -1,0 +1,11 @@
+# private corpus and anything derived from it
+gen-rel/
+corpus/
+data/
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# secrets
+.env
