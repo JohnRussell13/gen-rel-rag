@@ -24,3 +24,10 @@ def test_cited_ids_keeps_only_given_sources_in_order():
     answer = "A chart [b]. Also [a] and [b] again, plus [made-up] and $[X,Y]$."
     assert cited_ids(answer, ["a", "b"]) == ["b", "a"]
     assert cited_ids(answer, ["a"]) == ["a"]
+
+
+def test_strip_citations_keeps_math_brackets():
+    from gen_rel_rag.eval_answers import strip_citations
+
+    text = "A chart [notes/ch02-manifolds.tex#def:chart] with $[X,Y]$ bracket."
+    assert strip_citations(text) == "A chart with $[X,Y]$ bracket."
