@@ -5,7 +5,7 @@ r"""LangGraph agent: condense -> retrieve -> grade -> (rewrite -> retrieve)* -> 
    condense        follow-up + chat history -> standalone question (skipped on turn 1)
       |
    retrieve  <-+   hybrid search, top k
-      |        |
+      |        |   (a retry that finds the same chunks as before skips to generate)
     grade      |   LLM: do these chunks answer the question? (JSON yes/no)
      /   \     |
    yes   no ---+-> rewrite: LLM rephrases it in the notes' terminology (max MAX_RETRIES)
@@ -37,6 +37,7 @@ from langgraph.graph import END, START, StateGraph
 from . import db, generate, search, tracing
 
 MAX_RETRIES = 1  # rewrites after a failed grade; each retry costs 2 LLM calls
+SAME_RESULTS = 0.8  # a retry sharing this share of chunks with the last search found nothing new
 
 
 class State(TypedDict, total=False):
@@ -44,6 +45,7 @@ class State(TypedDict, total=False):
     standalone: str  # question made self-contained using history
     query: str  # what we search with (standalone, or a rewrite)
     chunk_ids: list[str]
+    prev_ids: list[str]  # the previous search's chunks, set by rewrite
     relevant: bool
     attempts: int
     answer: str
@@ -60,8 +62,14 @@ relativity. Decide whether the sources contain information that answers the ques
 fully or in part. Respond in JSON: {"relevant": true} or {"relevant": false}."""
 
 REWRITE = """A search of lecture notes on general relativity and differential geometry
-found nothing relevant for the question below. Rewrite it as a short search query using
-the precise mathematical and physics terms such notes would use.
+found nothing relevant for the question below. Rewrite it as a short search query: a few
+plain words, using the precise mathematical and physics terms such notes would use.
+Write normal words separated by spaces, not an identifier or a variable name.
+
+Example
+Question: why don't falling objects feel their weight?
+Query: free fall geodesic equivalence principle
+
 Output only the query."""
 
 GRADE_SCHEMA = {
@@ -69,6 +77,10 @@ GRADE_SCHEMA = {
     "properties": {"relevant": {"type": "boolean"}},
     "required": ["relevant"],
 }
+
+
+def same_results(prev: list[str], new: list[str]) -> bool:
+    return len(set(prev) & set(new)) >= SAME_RESULTS * max(len(new), 1)
 
 
 def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None,
@@ -101,11 +113,18 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None,
             {"role": "system", "content": REWRITE},
             {"role": "user", "content": s["standalone"]},
         ], model)
-        return {"query": query, "attempts": s["attempts"] + 1}
+        return {"query": query, "attempts": s["attempts"] + 1, "prev_ids": s["chunk_ids"]}
 
     def answer(s: State) -> State:
         text = generate.generate_answer(s["standalone"], generate.fetch(conn, s["chunk_ids"]), model)
         return {"answer": text, "history": [{"q": s["standalone"], "a": text}]}
+
+    def after_retrieve(s: State) -> str:
+        """Skip grading a retry that found (nearly) the same chunks: nothing new to judge."""
+        prev = s.get("prev_ids")
+        if s["attempts"] and prev and same_results(prev, s["chunk_ids"]):
+            return "generate"
+        return "grade"
 
     def after_grade(s: State) -> str:
         if s["relevant"]:
@@ -118,7 +137,7 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None,
         g.add_node(name, fn)
     g.add_edge(START, "condense")
     g.add_edge("condense", "retrieve")
-    g.add_edge("retrieve", "grade")
+    g.add_conditional_edges("retrieve", after_retrieve, ["grade", "generate"])
     g.add_conditional_edges("grade", after_grade, ["generate", "rewrite"])
     g.add_edge("rewrite", "retrieve")
     g.add_edge("generate", END)
