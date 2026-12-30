@@ -1,20 +1,103 @@
 # gen-rel-rag
 
 A retrieval-augmented question-answering agent over LaTeX lecture notes on general relativity
-and its mathematical foundations (manifolds, bundles, connections, spinors, field equations).
-
-Work in progress. The plan:
-
-1. **Ingest**: LaTeX-aware chunking. One chunk per definition, theorem, comment box and worked
-   example, keeping its LaTeX labels and never splitting an equation.
-2. **Index**: Postgres + pgvector, embeddings from a local open model (Ollama), hybrid search
-   (full-text + vectors, reciprocal rank fusion).
-3. **Agent**: LangGraph: retrieve, grade, rewrite and retry, answer with citations or say the
-   notes don't cover it.
-4. **API**: FastAPI (async).
-5. **Evals**: a hand-written golden set (question, expected answer, the label of the item that
-   answers it). Retrieval recall@k and MRR in code; correctness and faithfulness by an LLM judge,
-   spot-checked by hand; cost and latency per answer; a small local model against hosted ones.
+and its mathematical foundations (manifolds, bundles, connections, spinors, field equations),
+with an evaluation suite. Everything runs locally and free: open models through Ollama,
+Postgres + pgvector in Docker, Arize Phoenix for traces and experiments.
 
 The notes themselves are a personal study pack and are not part of this repository; the code runs
 on any LaTeX notes with the same structure.
+
+![Architecture](docs/architecture.png)
+
+*The same three-lane picture a large deployment would have. Solid boxes are built here; dashed
+boxes are what scale (many users, many documents) would add.*
+
+## How it works
+
+| Stage | What | Code |
+|---|---|---|
+| Chunk | LaTeX-aware: one chunk per definition, theorem, comment box, worked example, keeping its `\label`s and never splitting an equation. 684 chunks. | `chunk.py` (`grr-chunk`) |
+| Index | `nomic-embed-text` embeddings (768-d) in Postgres + pgvector, plus a weighted full-text index. | `ingest.py`, `db.py`, `embed.py` |
+| Search | **Hybrid**: dense (cosine) and sparse (Postgres full-text, OR-ed terms) top 20 each, fused with reciprocal rank fusion (k = 60). Optional cross-encoder **rerank** (`bge-reranker-base`). Filters by kind and source. | `search.py`, `rerank.py` |
+| Answer | `qwen2.5:3b` answers from the top 5 chunks only, citing chunk ids, or says "Not in the notes." | `generate.py` (`grr-ask`) |
+| Agent | LangGraph: condense the follow-up with chat history → retrieve → LLM grade → rewrite and retry once (skipped if the retry finds the same chunks) → generate. The grader only triggers the retry; it never refuses on its own. | `agent.py` (`grr-chat`) |
+| API | FastAPI `POST /ask` (agent or plain, `thread_id` for follow-ups), `GET /health`. | `api.py` (`grr-api`) |
+| Traces | OpenTelemetry → Phoenix: one span per graph node and per LLM call (prompt, output, tokens). | `tracing.py` |
+| Evals | Golden set as a Phoenix dataset; every setup is a Phoenix experiment, scored per question. | `experiments.py` (`grr-exp`) |
+
+## Evaluation
+
+**Golden set** (private, `data/golden.jsonl`): 35 hand-written questions, each with the ids of
+*every* chunk that answers it and a reference answer. 23 lookups, 4 follow-ups (with chat
+history), 3 vague questions and 5 that the notes do not cover, which must be refused.
+
+**Metrics** (formulas in `metrics.py`):
+
+| Retrieval (no LLM) | Answers |
+|---|---|
+| hit@5, recall@5, precision@5, MRR, nDCG@5 against the gold chunk ids | refusal ok, similarity to the reference answer (embeddings), gold in sources, cites gold, citations valid, LLM calls, tokens; **Ragas** faithfulness and context recall (LLM judge); for the agent, grader confusion (tp/fp/fn/tn) and retries (unneeded / rescued / no help) |
+
+**Results** on the 35-question set (`qwen2.5:3b` answering and judging, CPU only):
+
+*Experiments are running; the table follows in a later commit. `grr-exp summary` prints it.*
+
+## Findings
+
+- **Hybrid search did not beat dense alone** on these notes: the keyword side has no IDF
+  (`ts_rank`, not BM25) and pulls in example chunks that share words.
+- **The reranker reorders but cannot raise recall.** On the first golden set it moved two gold
+  chunks up and two down (MRR 0.74 → 0.76) for 4.6 s per question instead of 29 ms; 50
+  candidates instead of 20 changed nothing but the time. It stays an optional mode.
+- **A 3B judge is the weak link.** Our first hand-written judge and Ragas disagreed by 0.42 on
+  average on faithfulness, and Ragas is not deterministic with it. A larger judge would be the
+  first upgrade; here the evals are a working pipeline, not a final verdict.
+- **The grader must not refuse.** A strict small grader rejected good chunks; letting it only
+  trigger a retry, and letting the generator refuse, fixed refusals of answerable follow-ups.
+- **Incomplete gold labels look like grader errors.** A "false positive" turned out to be a
+  correct chunk missing from the gold list, which is why the golden set lists every answering chunk.
+
+## Run it
+
+Needs Docker, [Ollama](https://ollama.com) and [uv](https://docs.astral.sh/uv/).
+
+```bash
+docker compose up -d                          # Postgres 17 + pgvector on localhost:5432
+ollama pull nomic-embed-text && ollama pull qwen2.5:3b
+uv sync
+
+uv run grr-chunk path/to/notes -o data/chunks.jsonl   # folder with notes/ and examples/
+uv run grr-ingest data/chunks.jsonl                    # embed + load (full rebuild)
+
+uv run grr-search "What is a Killing vector field?"    # top chunks
+uv run grr-ask "What is a Killing vector field?"       # one answer with citations
+uv run grr-chat                                        # multi-turn agent
+uv run grr-api                                         # http://localhost:8000/docs
+```
+
+Traces and experiments (Phoenix UI at http://localhost:6006):
+
+```bash
+uv run --group tracing phoenix serve
+GRR_TRACE=1 uv run --group tracing grr-chat            # every turn becomes a trace
+
+uv run --group tracing grr-exp retrieval               # -m dense|sparse|hybrid|rerank
+uv run --group tracing --group ragas grr-exp answers --pipeline agent
+uv run --group tracing grr-exp summary                 # the table above
+```
+
+The reranker needs `--group rerank` (fastembed, about 1 GB model download on first use).
+Tests: `uv run --group dev pytest`.
+
+## Layout
+
+```
+src/gen_rel_rag/
+  chunk.py ingest.py db.py embed.py     ingestion and index
+  search.py rerank.py                   hybrid search, cross-encoder rerank
+  generate.py agent.py api.py           answering: plain, LangGraph agent, FastAPI
+  tracing.py                            Phoenix / OpenTelemetry
+  experiments.py metrics.py             evals: Phoenix experiments, metric formulas
+tests/                                  unit tests (no database or model needed)
+docs/architecture.png
+```

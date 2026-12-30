@@ -34,7 +34,7 @@ def test_grader_labels_first_grade_against_gold_in_first_search():
     assert experiments.grader({"steps": _steps((["g"], False))}, exp) == {"score": 0.0, "label": "fn"}
     out_of_scope = {"gold": [], "in_scope": False}
     assert experiments.grader({"steps": _steps((["x"], False))}, out_of_scope)["label"] == "tn"
-    assert experiments.grader({"answer": "plain pipeline"}, exp) is None
+    assert experiments.grader({"answer": "plain pipeline"}, exp) == experiments.NA
 
 
 def test_retries_tell_unneeded_from_rescued():
@@ -51,7 +51,7 @@ def test_answer_evaluators_skip_where_they_do_not_apply():
     out_of_scope = {"gold": [], "in_scope": False, "answer": ""}
     assert experiments.refusal_ok(refusal, out_of_scope) == 1.0
     assert experiments.refusal_ok(refusal, in_scope) == 0.0
-    assert experiments.cites_gold(refusal, in_scope) is None
-    assert experiments.gold_in_sources(refusal, out_of_scope) is None
+    assert experiments.cites_gold(refusal, in_scope) == experiments.NA
+    assert experiments.gold_in_sources(refusal, out_of_scope) == experiments.NA
     answer = {"answer": "It is X [n.tex#a] and Y [n.tex#z].", "chunk_ids": ["n.tex#a"]}
     assert experiments.citations_valid(answer) == 0.0

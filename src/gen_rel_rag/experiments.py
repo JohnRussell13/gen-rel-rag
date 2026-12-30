@@ -3,14 +3,16 @@
     grr-exp retrieval [-m MODE] [-n CANDIDATES]        no LLM, seconds
     grr-exp answers [--pipeline plain|agent] [-m MODE]  LLM, minutes
                     [--no-ragas]                        (uv groups: tracing, ragas)
+    grr-exp summary                                     mean score per experiment
 
 The golden set is uploaded as a Phoenix *dataset* (one per version of the file),
 split into in_scope and out_of_scope. Each run is one *experiment*: a task runs
 every example, evaluators score each result, and Phoenix stores the rows and
 shows experiments side by side: http://localhost:6006 -> Datasets -> Experiments.
 
-Evaluators (formulas in metrics.py). An evaluator returns None where it does
-not apply (e.g. faithfulness of a refusal); Phoenix then shows no score.
+Evaluators (formulas in metrics.py). An evaluator returns the label "n/a" and
+no score where it does not apply (e.g. faithfulness of a refusal), so averages
+leave those rows out.
 
   retrieval  hit@5, recall@5, precision@5, MRR, nDCG@5 (in_scope split only)
   answers    refusal ok      refused exactly when the question is out of scope
@@ -66,6 +68,8 @@ def dataset(client, path: Path, splits=None):
     return client.datasets.get_dataset(dataset=name, splits=splits)
 
 
+NA = {"label": "n/a"}  # "does not apply": a label without a score
+
 # --- retrieval evaluators: output = ranked ids, expected = example output ---
 
 
@@ -106,26 +110,26 @@ def refusal_ok(output, expected) -> float:
 
 def similarity(output, expected):
     if not _answered(output, expected):
-        return None
+        return NA
     a, g = embed.embed_symmetric([metrics.strip_citations(output["answer"]), expected["answer"]])
     return round(metrics.cosine(a, g), 3)
 
 
 def gold_in_sources(output, expected):
     if not expected["in_scope"]:
-        return None
+        return NA
     return float(bool(set(expected["gold"]) & set(output["chunk_ids"])))
 
 
 def cites_gold(output, expected):
     if not _answered(output, expected):
-        return None
+        return NA
     return float(bool(set(expected["gold"]) & set(metrics.citations(output["answer"]))))
 
 
 def citations_valid(output):
     cited = metrics.citations(output["answer"])
-    return float(all(c in output["chunk_ids"] for c in cited)) if cited else None
+    return float(all(c in output["chunk_ids"] for c in cited)) if cited else NA
 
 
 def grader(output, expected):
@@ -134,7 +138,7 @@ def grader(output, expected):
     first_ids = next((s["chunk_ids"] for s in steps if s["node"] == "retrieve"), None)
     verdict = next((s["relevant"] for s in steps if s["node"] == "grade"), None)
     if first_ids is None or verdict is None:
-        return None
+        return NA
     truth = bool(set(expected["gold"]) & set(first_ids))
     label = {(True, True): "tp", (True, False): "fp", (False, True): "fn",
              (False, False): "tn"}[(verdict, truth)]
@@ -144,7 +148,7 @@ def grader(output, expected):
 def retries(output, expected):
     steps = output.get("steps") or []
     if not steps:
-        return None
+        return NA
     searches = [set(s["chunk_ids"]) for s in steps if s["node"] == "retrieve"]
     n = len(searches) - 1
     gold = set(expected["gold"])
@@ -185,14 +189,14 @@ def ragas_evaluators(conn, model: str) -> dict:
 
     def faithfulness(input, output, expected):
         if not _answered(output, expected):
-            return None
+            return NA
         r = faith.score(user_input=input["question"], response=output["answer"],
                                retrieved_contexts=texts(output["chunk_ids"]))
         return r.value
 
     def context_recall(input, output, expected):
         if not expected["in_scope"]:
-            return None
+            return NA
         r = ctx_recall.score(user_input=input["question"], reference=expected["answer"],
                                     retrieved_contexts=texts(output["chunk_ids"]))
         return r.value
@@ -229,10 +233,41 @@ def answer_task(conn, pipeline: str, mode: str, model: str):
     return task
 
 
+def summary(client, path: Path) -> None:
+    """Print the mean of each evaluator per experiment on this golden set ("n/a" rows
+    left out), label counts for the agent's grader/retries, and median latency."""
+    import statistics
+    from collections import Counter, defaultdict
+    from datetime import datetime
+
+    name = dataset_name(path)
+    ds = next((d for d in client.datasets.list() if d["name"] == name), None)
+    if ds is None:
+        raise SystemExit(f"no dataset {name!r} yet: run an experiment first")
+    print(f"dataset {name}\n")
+    for x in sorted(client.experiments.list(dataset_id=ds["id"]), key=lambda x: x["created_at"]):
+        e = client.experiments.get_experiment(experiment_id=x["id"])
+        scores, labels = defaultdict(list), defaultdict(Counter)
+        for r in e["evaluation_runs"]:
+            res = r.result or {}
+            if res.get("score") is not None:
+                scores[r.name].append(res["score"])
+            if res.get("label"):
+                labels[r.name][res["label"]] += 1
+        secs = [(datetime.fromisoformat(t["end_time"]) - datetime.fromisoformat(t["start_time"]))
+                .total_seconds() for t in e["task_runs"]]
+        runs = f"{len(e['task_runs'])}/{x['example_count']} runs"
+        print(f"{x['name']}  ({runs}, median {statistics.median(secs):.2f}s per question)")
+        for k, v in scores.items():
+            extra = "  " + ", ".join(f"{a} {n}" for a, n in labels[k].most_common()) if labels[k] else ""
+            print(f"  {k:<16} {sum(v) / len(v):6.2f}   (n={len(v)}){extra}")
+        print()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("what", choices=["retrieval", "answers"])
+    ap.add_argument("what", choices=["retrieval", "answers", "summary"])
     ap.add_argument("golden", nargs="?", default="data/golden.jsonl", type=Path)
     ap.add_argument("-m", "--mode", choices=search.MODES, default="hybrid")
     ap.add_argument("-n", "--candidates", type=int, default=search.CANDIDATES,
@@ -240,12 +275,15 @@ def main() -> None:
     ap.add_argument("--pipeline", choices=["plain", "agent"], default="plain")
     ap.add_argument("--model", default=generate.MODEL, help="answering model (also the Ragas judge)")
     ap.add_argument("--no-ragas", action="store_true", help="skip the Ragas LLM evaluators")
+    ap.add_argument("--name", help="experiment name (default: from the settings)")
     ap.add_argument("--dry-run", action="store_true", help="one example, nothing saved")
     args = ap.parse_args()
 
     from phoenix.client import Client  # lazy: only in the tracing uv group
 
     client = Client(base_url=tracing.BASE_URL)
+    if args.what == "summary":
+        return summary(client, args.golden)
     tracing.setup()  # with GRR_TRACE=1, the agent's node and LLM spans go to Phoenix too
     with db.connect() as conn:
         if args.what == "retrieval":
@@ -268,7 +306,7 @@ def main() -> None:
             meta = {"pipeline": args.pipeline, "mode": args.mode, "model": args.model, "k": K,
                     "similarity_floor": round(floor, 3)}
         client.experiments.run_experiment(dataset=ds, task=task, evaluators=evaluators,
-                                          experiment_name=name, experiment_metadata=meta,
+                                          experiment_name=args.name or name, experiment_metadata=meta,
                                           dry_run=args.dry_run, timeout=600)
 
 
