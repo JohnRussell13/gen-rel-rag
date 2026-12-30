@@ -44,25 +44,32 @@ def fetch(conn, ids: list[str]) -> list[dict]:
     return [by_id[i] for i in ids]  # keep retrieval order
 
 
+def llm(messages: list[dict], model: str = MODEL, **kw) -> str:
+    """One chat call to the local model: deterministic, room for 5 chunks."""
+    resp = ollama.chat(model=model, messages=messages,
+                       options={"temperature": 0, "num_ctx": 8192}, **kw)
+    return resp.message.content.strip()
+
+
+def generate_answer(question: str, chunks: list[dict], model: str = MODEL) -> str:
+    return llm([{"role": "system", "content": SYSTEM},
+                {"role": "user", "content": build_prompt(question, chunks)}], model)
+
+
+def is_refusal(text: str) -> bool:
+    return text.startswith(NOT_FOUND.rstrip("."))
+
+
 def answer(conn, question: str, top_k: int = 5, model: str = MODEL, **search_kw) -> dict:
     t0 = time.perf_counter()
     ids = search.search(conn, question, top_k, **search_kw)
     t1 = time.perf_counter()
-    chunks = fetch(conn, ids)
-    resp = ollama.chat(
-        model=model,
-        messages=[
-            {"role": "system", "content": SYSTEM},
-            {"role": "user", "content": build_prompt(question, chunks)},
-        ],
-        options={"temperature": 0, "num_ctx": 8192},  # deterministic; room for 5 chunks
-    )
+    text = generate_answer(question, fetch(conn, ids), model)
     t2 = time.perf_counter()
-    text = resp.message.content.strip()
     return {
         "question": question,
         "answer": text,
-        "not_found": text.startswith(NOT_FOUND.rstrip(".")),
+        "not_found": is_refusal(text),
         "retrieved": ids,
         "cited": cited_ids(text, ids),
         "model": model,
