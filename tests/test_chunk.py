@@ -55,3 +55,10 @@ def test_example_refs_and_figures(tmp_path):
 
 def test_clean_keeps_maths():
     assert clean(r"\emph{Let} $x^\mu$ \useterm{k}{be} given.") == r"Let $x^\mu$ be given."
+
+
+def test_terms_defined_and_used(tmp_path):
+    chunks = {c.kind: c for c in chunk_file(write(tmp_path, "notes/ch02.tex", TEX), tmp_path)}
+    assert chunks["definition"].defines == ["chart"] and chunks["definition"].uses == []
+    assert chunks["intuition"].uses == ["manifold"]
+    assert chunks["theorem"].defines == chunks["theorem"].uses == []
