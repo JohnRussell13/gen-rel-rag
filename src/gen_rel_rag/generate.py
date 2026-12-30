@@ -1,0 +1,93 @@
+"""Generation: retrieved chunks + question -> answer with citations.
+
+grr-ask "question" retrieves (hybrid by default), then asks a local Ollama
+model to answer from those chunks only, citing chunk ids in [brackets], or
+to say "Not in the notes." when the chunks don't contain the answer.
+"""
+
+import argparse
+import os
+import re
+import time
+
+import ollama
+
+from . import db, search
+
+MODEL = os.environ.get("GRR_CHAT_MODEL", "qwen2.5:3b")
+NOT_FOUND = "Not in the notes."
+
+SYSTEM = f"""You answer questions about a set of lecture notes on general relativity.
+Use ONLY the sources given in the user message, never outside knowledge.
+After each claim, cite the id of the source it comes from in square brackets,
+e.g. [notes/ch02-manifolds.tex#def:chart].
+If the sources do not contain the answer, reply exactly: {NOT_FOUND}
+Be concise: a few sentences. Keep LaTeX math as it appears in the sources."""
+
+
+def build_prompt(question: str, chunks: list[dict]) -> str:
+    sources = "\n\n".join(f"[{c['id']}] ({c['kind']})\n{c['text']}" for c in chunks)
+    return f"Sources:\n\n{sources}\n\nQuestion: {question}"
+
+
+def cited_ids(answer: str, allowed: list[str]) -> list[str]:
+    """Ids the answer cites, in order, restricted to the sources it was given."""
+    found = re.findall(r"\[([^\[\]]+)\]", answer)
+    return list(dict.fromkeys(f for f in found if f in allowed))
+
+
+def fetch(conn, ids: list[str]) -> list[dict]:
+    rows = conn.execute(
+        "SELECT id, kind, text FROM chunks WHERE id = ANY(%s)", (ids,)
+    ).fetchall()
+    by_id = {r[0]: {"id": r[0], "kind": r[1], "text": r[2]} for r in rows}
+    return [by_id[i] for i in ids]  # keep retrieval order
+
+
+def answer(conn, question: str, top_k: int = 5, model: str = MODEL, **search_kw) -> dict:
+    t0 = time.perf_counter()
+    ids = search.search(conn, question, top_k, **search_kw)
+    t1 = time.perf_counter()
+    chunks = fetch(conn, ids)
+    resp = ollama.chat(
+        model=model,
+        messages=[
+            {"role": "system", "content": SYSTEM},
+            {"role": "user", "content": build_prompt(question, chunks)},
+        ],
+        options={"temperature": 0, "num_ctx": 8192},  # deterministic; room for 5 chunks
+    )
+    t2 = time.perf_counter()
+    text = resp.message.content.strip()
+    return {
+        "question": question,
+        "answer": text,
+        "not_found": text.startswith(NOT_FOUND.rstrip(".")),
+        "retrieved": ids,
+        "cited": cited_ids(text, ids),
+        "model": model,
+        "retrieve_s": round(t1 - t0, 2),
+        "generate_s": round(t2 - t1, 2),
+    }
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Ask the GR notes a question.")
+    ap.add_argument("question")
+    ap.add_argument("-k", "--top-k", type=int, default=5)
+    ap.add_argument("-m", "--mode", choices=search.MODES, default="hybrid")
+    ap.add_argument("--kind", action="append", dest="kinds", metavar="KIND")
+    ap.add_argument("--source", choices=["notes", "examples"])
+    ap.add_argument("--model", default=MODEL)
+    args = ap.parse_args()
+
+    with db.connect() as conn:
+        r = answer(conn, args.question, args.top_k, args.model,
+                   mode=args.mode, kinds=args.kinds, source=args.source)
+    print(r["answer"], "\n")
+    print("retrieved:", *r["retrieved"], sep="\n  ")
+    print(f"\n{r['model']}: retrieve {r['retrieve_s']}s, generate {r['generate_s']}s")
+
+
+if __name__ == "__main__":
+    main()

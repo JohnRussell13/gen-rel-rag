@@ -12,31 +12,44 @@ from . import db, embed
 RRF_K = 60  # from Cormack et al. 2009; rarely tuned
 CANDIDATES = 20  # how many each retriever contributes to fusion
 
-DENSE_SQL = """
+# Optional filters, shared by both retrievers. A NULL parameter disables it:
+#   kinds  e.g. {definition, theorem}   source  "notes" or "examples"
+FILTER = """
+    (%(kinds)s::text[] IS NULL OR kind = ANY(%(kinds)s))
+AND (%(source)s::text IS NULL OR file LIKE %(source)s || '/%%')
+"""
+
+DENSE_SQL = f"""
 SELECT id FROM chunks
-ORDER BY embedding <=> %s      -- cosine distance, closest first
-LIMIT %s
+WHERE {FILTER}
+ORDER BY embedding <=> %(qvec)s      -- cosine distance, closest first
+LIMIT %(n)s
 """
 
 # plainto_tsquery treats the question as plain words joined by AND (&).
 # A full question almost never has all its words in one chunk, so we swap
 # & for | (OR) and let ts_rank reward chunks that match more / better words.
-SPARSE_SQL = """
+SPARSE_SQL = f"""
 SELECT id FROM chunks,
-       (SELECT replace(plainto_tsquery('english', %s)::text, '&', '|')::tsquery AS q) t
-WHERE tsv @@ q
+       (SELECT replace(plainto_tsquery('english', %(question)s)::text, '&', '|')::tsquery AS q) t
+WHERE tsv @@ q AND {FILTER}
 ORDER BY ts_rank(tsv, q) DESC
-LIMIT %s
+LIMIT %(n)s
 """
 
 
-def dense(conn, question: str, n: int = CANDIDATES) -> list[str]:
+def _params(kinds, source, **kw) -> dict:
+    return {"kinds": list(kinds) if kinds else None, "source": source, **kw}
+
+
+def dense(conn, question: str, n: int = CANDIDATES, kinds=None, source=None) -> list[str]:
     qvec = np.array(embed.embed_query(question), dtype=np.float32)
-    return [r[0] for r in conn.execute(DENSE_SQL, (qvec, n))]
+    return [r[0] for r in conn.execute(DENSE_SQL, _params(kinds, source, qvec=qvec, n=n))]
 
 
-def sparse(conn, question: str, n: int = CANDIDATES) -> list[str]:
-    return [r[0] for r in conn.execute(SPARSE_SQL, (question, n))]
+def sparse(conn, question: str, n: int = CANDIDATES, kinds=None, source=None) -> list[str]:
+    params = _params(kinds, source, question=question, n=n)
+    return [r[0] for r in conn.execute(SPARSE_SQL, params)]
 
 
 def rrf(ranked_lists: list[list[str]], k: int = RRF_K) -> list[str]:
@@ -48,15 +61,17 @@ def rrf(ranked_lists: list[list[str]], k: int = RRF_K) -> list[str]:
     return sorted(scores, key=scores.get, reverse=True)
 
 
-def hybrid(conn, question: str, n: int = CANDIDATES) -> list[str]:
-    return rrf([dense(conn, question, n), sparse(conn, question, n)])
+def hybrid(conn, question: str, n: int = CANDIDATES, kinds=None, source=None) -> list[str]:
+    return rrf([dense(conn, question, n, kinds, source),
+                sparse(conn, question, n, kinds, source)])
 
 
 MODES = {"hybrid": hybrid, "dense": dense, "sparse": sparse}
 
 
-def search(conn, question: str, top_k: int = 5, mode: str = "hybrid") -> list[str]:
-    return MODES[mode](conn, question)[:top_k]
+def search(conn, question: str, top_k: int = 5, mode: str = "hybrid",
+           kinds=None, source=None) -> list[str]:
+    return MODES[mode](conn, question, kinds=kinds, source=source)[:top_k]
 
 
 def main() -> None:
@@ -64,10 +79,13 @@ def main() -> None:
     ap.add_argument("question")
     ap.add_argument("-k", "--top-k", type=int, default=5)
     ap.add_argument("-m", "--mode", choices=MODES, default="hybrid")
+    ap.add_argument("--kind", action="append", dest="kinds", metavar="KIND",
+                    help="only this chunk kind (repeatable), e.g. definition")
+    ap.add_argument("--source", choices=["notes", "examples"])
     args = ap.parse_args()
 
     with db.connect() as conn:
-        ids = search(conn, args.question, args.top_k, args.mode)
+        ids = search(conn, args.question, args.top_k, args.mode, args.kinds, args.source)
         rows = dict(
             (r[0], r[1:])
             for r in conn.execute(
