@@ -48,14 +48,44 @@ def fetch(conn, ids: list[str]) -> list[dict]:
 USAGE = {"calls": 0, "prompt_tokens": 0, "output_tokens": 0}
 
 
+try:  # tracing is optional (uv --group tracing); without a provider spans are no-ops
+    from opentelemetry import trace as _otel
+
+    _tracer = _otel.get_tracer("gen_rel_rag")
+except ImportError:
+    _tracer = None
+
+
 def llm(messages: list[dict], model: str = MODEL, **kw) -> str:
     """One chat call to the local model: deterministic, room for 5 chunks."""
+    if _tracer is None:
+        return _llm(messages, model, None, **kw)
+    with _tracer.start_as_current_span("ollama.chat") as span:
+        return _llm(messages, model, span, **kw)
+
+
+def _llm(messages: list[dict], model: str, span, **kw) -> str:
     resp = ollama.chat(model=model, messages=messages,
                        options={"temperature": 0, "num_ctx": 8192}, **kw)
+    text = resp.message.content.strip()
     USAGE["calls"] += 1
     USAGE["prompt_tokens"] += resp.prompt_eval_count or 0
     USAGE["output_tokens"] += resp.eval_count or 0
-    return resp.message.content.strip()
+    if span is not None and span.is_recording():  # OpenInference LLM span attributes
+        span.set_attribute("openinference.span.kind", "LLM")
+        span.set_attribute("llm.model_name", model)
+        for i, m in enumerate(messages):
+            span.set_attribute(f"llm.input_messages.{i}.message.role", m["role"])
+            span.set_attribute(f"llm.input_messages.{i}.message.content", m["content"])
+        span.set_attribute("llm.output_messages.0.message.role", "assistant")
+        span.set_attribute("llm.output_messages.0.message.content", text)
+        span.set_attribute("input.value", messages[-1]["content"])
+        span.set_attribute("output.value", text)
+        span.set_attribute("llm.token_count.prompt", resp.prompt_eval_count or 0)
+        span.set_attribute("llm.token_count.completion", resp.eval_count or 0)
+        span.set_attribute("llm.token_count.total",
+                           (resp.prompt_eval_count or 0) + (resp.eval_count or 0))
+    return text
 
 
 def generate_answer(question: str, chunks: list[dict], model: str = MODEL) -> str:

@@ -18,7 +18,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import agent, db, embed, generate, judge, metrics, search
+from . import agent, db, embed, generate, judge, metrics, search, tracing
 
 DEPTH = 20  # ranks looked at for MRR
 
@@ -98,6 +98,7 @@ def main() -> None:
     ap.add_argument("--no-judge", action="store_true", help="skip the LLM-judge metrics")
     args = ap.parse_args()
 
+    tracing.setup()
     qs = [json.loads(line) for line in args.golden.open()]
     inq = [q for q in qs if q["in_scope"]]
     run = {"settings": {k: str(v) for k, v in vars(args).items()}}
