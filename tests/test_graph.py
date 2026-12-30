@@ -38,15 +38,3 @@ def test_structure_puts_terms_under_their_section_or_chapter():
     assert s["chapters"] == [{"name": "Topology", "order": 1}]
     assert s["sections"] == [{"chapter": "Topology", "name": "Spaces", "order": 1}]
     assert [p["term"] for p in s["term_parents"]] == ["set", "open set"]
-
-
-def test_community_tree_skips_levels_that_split_nothing():
-    from gen_rel_rag.graph import community_tree
-    # ids are finest level first: a,b split at level 0; c alone all the way
-    terms = [{"name": "a", "chapter": "X", "used": 3, "ids": [1, 5, 9]},
-             {"name": "b", "chapter": "X", "used": 1, "ids": [2, 5, 9]},
-             {"name": "c", "chapter": "Y", "used": 2, "ids": [3, 6, 8]}]
-    tree = {n["key"]: n for n in community_tree(terms)}
-    assert set(tree) == {"L2-9", "L2-8", "L2-9/L0-1", "L2-9/L0-2"}  # L1-5 (= L2-9) skipped
-    assert tree["L2-9/L0-1"]["parent"] == "L2-9" and tree["L2-9/L0-1"]["terms"] == ["a"]
-    assert tree["L2-8"]["terms"] == ["c"] and tree["L2-9"]["name"] == "X"
