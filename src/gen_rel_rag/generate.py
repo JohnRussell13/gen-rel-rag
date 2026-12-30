@@ -44,10 +44,17 @@ def fetch(conn, ids: list[str]) -> list[dict]:
     return [by_id[i] for i in ids]  # keep retrieval order
 
 
+# Running token totals across llm() calls; the eval resets it per question.
+USAGE = {"calls": 0, "prompt_tokens": 0, "output_tokens": 0}
+
+
 def llm(messages: list[dict], model: str = MODEL, **kw) -> str:
     """One chat call to the local model: deterministic, room for 5 chunks."""
     resp = ollama.chat(model=model, messages=messages,
                        options={"temperature": 0, "num_ctx": 8192}, **kw)
+    USAGE["calls"] += 1
+    USAGE["prompt_tokens"] += resp.prompt_eval_count or 0
+    USAGE["output_tokens"] += resp.eval_count or 0
     return resp.message.content.strip()
 
 

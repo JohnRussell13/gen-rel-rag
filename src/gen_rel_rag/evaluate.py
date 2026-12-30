@@ -1,35 +1,68 @@
-"""grr-eval: retrieval metrics on the golden set, per search mode.
+"""grr-eval: every metric on the golden set. Formulas are in metrics.py.
 
-recall@k  share of questions with at least one gold chunk in the top k
-MRR       mean of 1/rank of the first gold chunk (0 if not in the top 20)
+Part 1, retrieval (no LLM, seconds): hit@k, recall@k, precision@k, MRR, nDCG@k
+for each search mode, on the in-scope questions.
 
-Only in-scope questions count: out-of-scope ones have no gold chunks, so they
-belong to the answer eval (does the model say "not in the notes"?), not here.
+Part 2, answers (LLM, minutes): run the pipeline (plain retrieve+generate or the
+agent) on every question, then score: similarity to the golden answer (+ floor),
+faithfulness and correctness (LLM judge), refusals, citations, time and tokens.
+"gold in sources" per question tells retrieval failures from generation failures.
+
+Each run is saved to data/runs/ for later comparison.
 """
 
 import argparse
 import json
+import time
 from pathlib import Path
 
-from . import db, search
+import numpy as np
 
-DEPTH = 20  # how deep we look for MRR
+from . import agent, db, embed, generate, judge, metrics, search
+
+DEPTH = 20  # ranks looked at for MRR
 
 
-def first_hit(ranked: list[str], gold: set[str]) -> int | None:
-    """1-based rank of the first gold id, or None."""
-    return next((i for i, id_ in enumerate(ranked, 1) if id_ in gold), None)
+def retrieval_report(conn, qs: list[dict], k: int) -> dict:
+    report = {}
+    print(f"RETRIEVAL  ({len(qs)} in-scope questions, k={k})\n")
+    print(f"{'mode':<8} {'hit@k':>6} {'recall@k':>9} {'prec@k':>7} {'MRR':>6} {'nDCG@k':>7}")
+    for mode, fn in search.MODES.items():
+        rows = []
+        for q in qs:
+            ranked, gold = fn(conn, q["question"])[:DEPTH], set(q["gold"])
+            rows.append([metrics.hit_at_k(ranked, gold, k), metrics.recall_at_k(ranked, gold, k),
+                         metrics.precision_at_k(ranked, gold, k),
+                         metrics.reciprocal_rank(ranked, gold), metrics.ndcg_at_k(ranked, gold, k)])
+        m = np.mean(rows, axis=0)
+        report[mode] = dict(zip(["hit", "recall", "precision", "mrr", "ndcg"], m.round(3).tolist()))
+        print(f"{mode:<8} {m[0]:>6.2f} {m[1]:>9.2f} {m[2]:>7.2f} {m[3]:>6.2f} {m[4]:>7.2f}")
+    return report
+
+
+def run_pipeline(conn, graph, q: str, k: int, model: str) -> tuple[str, list[str]]:
+    if graph is None:
+        ids = search.search(conn, q, k)
+        return generate.generate_answer(q, generate.fetch(conn, ids), model), ids
+    s = graph.invoke({"question": q})
+    return s["answer"], s["chunk_ids"]
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("golden", nargs="?", default="data/golden.jsonl", type=Path)
     ap.add_argument("-k", type=int, default=5)
-    ap.add_argument("-v", "--verbose", action="store_true", help="per-question ranks")
+    ap.add_argument("--pipeline", choices=["plain", "agent"], default="plain")
+    ap.add_argument("--model", default=generate.MODEL, help="answering model")
+    ap.add_argument("--judge-model", default=judge.JUDGE_MODEL)
+    ap.add_argument("--retrieval-only", action="store_true", help="part 1 only (fast)")
+    ap.add_argument("--no-judge", action="store_true", help="skip the LLM-judge metrics")
     args = ap.parse_args()
 
     qs = [json.loads(line) for line in args.golden.open()]
-    qs = [q for q in qs if q["in_scope"]]
+    inq = [q for q in qs if q["in_scope"]]
+    run = {"settings": {k: str(v) for k, v in vars(args).items()}}
 
     with db.connect() as conn:
         known = {r[0] for r in conn.execute("SELECT id FROM chunks")}
@@ -37,16 +70,82 @@ def main() -> None:
         if missing:
             raise SystemExit(f"gold ids not in the database: {sorted(missing)}")
 
-        print(f"{len(qs)} in-scope questions, k={args.k}\n")
-        print(f"{'mode':<8} recall@{args.k}   MRR")
-        for mode, fn in search.MODES.items():
-            ranks = [first_hit(fn(conn, q["question"])[:DEPTH], set(q["gold"])) for q in qs]
-            recall = sum(r is not None and r <= args.k for r in ranks) / len(qs)
-            mrr = sum(1 / r for r in ranks if r) / len(qs)
-            print(f"{mode:<8} {recall:>8.2f}  {mrr:.2f}")
-            if args.verbose:
-                for q, r in zip(qs, ranks):
-                    print(f"           Q{q['n']:<3} rank {r or '>' + str(DEPTH)}")
+        run["retrieval"] = retrieval_report(conn, inq, args.k)
+        if args.retrieval_only:
+            return
+
+        graph = agent.build(conn, args.model, args.k) if args.pipeline == "agent" else None
+        print(f"\nANSWERS  (pipeline {args.pipeline}, model {args.model}, "
+              f"judge {'off' if args.no_judge else args.judge_model})\n")
+        results = []
+        for q in qs:
+            generate.USAGE.update(calls=0, prompt_tokens=0, output_tokens=0)
+            t0 = time.perf_counter()
+            answer, ids = run_pipeline(conn, graph, q["question"], args.k, args.model)
+            r = {"n": q["n"], "in_scope": q["in_scope"], "question": q["question"],
+                 "answer": answer, "retrieved": ids, "seconds": round(time.perf_counter() - t0, 1),
+                 **{f"answer_{k}": v for k, v in generate.USAGE.items()}}
+            cited = metrics.citations(answer)
+            r.update(refused=generate.is_refusal(answer), cited=cited,
+                     invalid_citations=[c for c in cited if c not in ids],
+                     gold_in_sources=bool(set(q["gold"]) & set(ids)),
+                     cites_gold=bool(set(q["gold"]) & set(cited)))
+            r["refusal_ok"] = r["refused"] != q["in_scope"]
+            if q["in_scope"] and not r["refused"]:
+                a, g = embed.embed_symmetric([metrics.strip_citations(answer), q["answer"]])
+                r["similarity"] = round(metrics.cosine(a, g), 3)
+                if not args.no_judge:
+                    chunks = generate.fetch(conn, ids)
+                    f = judge.faithfulness(answer, chunks, args.judge_model)
+                    c = judge.correctness(q["question"], answer, q["answer"], args.judge_model)
+                    r.update(faithfulness=f["score"], claims=f["claims"], supported=f["supported"],
+                             correctness=metrics.CORRECTNESS_SCORE[c["verdict"]],
+                             verdict=c["verdict"], verdict_reason=c["reason"])
+            results.append(r)
+            print(f"  Q{q['n']} done ({r['seconds']:.0f}s answer)", flush=True)
+
+    floor = metrics.mean_pairwise_cosine(embed.embed_symmetric([q["answer"] for q in inq]))
+    fmt = lambda v, w=5: f"{v:>{w}.2f}" if isinstance(v, float) else f"{'—':>{w}}"  # noqa: E731
+    print(f"\n{'Q':<4} {'gold':>4} {'sim':>5} {'faith':>5} {'correct':>9} {'refusal':>7} "
+          f"{'cites':>5} {'secs':>5}")
+    for r in results:
+        print(f"Q{r['n']:<3} {'yes' if r['gold_in_sources'] else ('—' if not r['in_scope'] else 'NO'):>4} "
+              f"{fmt(r.get('similarity'))} {fmt(r.get('faithfulness'))} {r.get('verdict', '—'):>9} "
+              f"{'ok' if r['refusal_ok'] else 'WRONG':>7} {len(r['cited']):>5} {r['seconds']:>5.0f}")
+
+    answered = [r for r in results if r["in_scope"] and not r["refused"]]
+    avg = lambda key: (float(np.mean(v)) if (v := [r[key] for r in answered if r.get(key) is not None])  # noqa: E731
+                       else None)
+    summary = {
+        "similarity": avg("similarity"), "similarity_floor": round(floor, 3),
+        "faithfulness": avg("faithfulness"), "correctness": avg("correctness"),
+        "refusal_accuracy": float(np.mean([r["refusal_ok"] for r in results])),
+        "cites_any": float(np.mean([bool(r["cited"]) for r in answered])) if answered else None,
+        "cites_gold": float(np.mean([r["cites_gold"] for r in answered])) if answered else None,
+        "invalid_citations": sum(len(r["invalid_citations"]) for r in results),
+        "seconds_mean": float(np.mean([r["seconds"] for r in results])),
+        "seconds_max": max(r["seconds"] for r in results),
+        "answer_tokens_mean": float(np.mean([r["answer_prompt_tokens"] + r["answer_output_tokens"]
+                                             for r in results])),
+        "llm_calls_mean": float(np.mean([r["answer_calls"] for r in results])),
+    }
+    run.update(summary=summary, questions=results)
+    s = summary
+    print(f"""
+SUMMARY  (answered in-scope: {len(answered)}/{len(inq)}, all questions: {len(results)})
+  similarity      {fmt(s['similarity'])}   (floor {s['similarity_floor']:.2f})
+  faithfulness    {fmt(s['faithfulness'])}
+  correctness     {fmt(s['correctness'])}
+  refusal acc.    {s['refusal_accuracy']:>5.2f}
+  cites any/gold  {fmt(s['cites_any'])} / {fmt(s['cites_gold'], 0)}   invalid citations: {s['invalid_citations']}
+  time per answer {s['seconds_mean']:>5.1f}s mean, {s['seconds_max']:.0f}s max
+  per answer      {s['llm_calls_mean']:.1f} LLM calls, {s['answer_tokens_mean']:.0f} tokens (cost $0, local)""")
+
+    out = Path("data/runs") / (f"{time.strftime('%Y%m%d-%H%M%S')}-{args.pipeline}-"
+                               f"{args.model.replace(':', '_')}.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(run, indent=1))
+    print(f"\nsaved {out}")
 
 
 if __name__ == "__main__":
