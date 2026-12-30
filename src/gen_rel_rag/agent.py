@@ -71,7 +71,8 @@ GRADE_SCHEMA = {
 }
 
 
-def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
+def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None,
+          mode: str = "hybrid"):
     def condense(s: State) -> State:
         base = {"attempts": 0}
         if not s.get("history"):
@@ -84,7 +85,7 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
         return {**base, "standalone": standalone, "query": standalone}
 
     def retrieve(s: State) -> State:
-        ids = search.search(conn, s["query"], top_k)
+        ids = search.search(conn, s["query"], top_k, mode)
         return {"chunk_ids": ids}
 
     def grade(s: State) -> State:

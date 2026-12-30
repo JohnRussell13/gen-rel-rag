@@ -16,10 +16,8 @@ dependencies = [
 grr-chunk = "gen_rel_rag.chunk:main"
 grr-ingest = "gen_rel_rag.ingest:main"
 grr-search = "gen_rel_rag.search:main"
-grr-eval = "gen_rel_rag.evaluate:main"
 grr-ask = "gen_rel_rag.generate:main"
 grr-chat = "gen_rel_rag.agent:main"
-grr-ragas = "gen_rel_rag.ragas_eval:main"
 grr-exp = "gen_rel_rag.experiments:main"
 
 [build-system]
