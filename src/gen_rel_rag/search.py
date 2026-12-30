@@ -66,7 +66,14 @@ def hybrid(conn, question: str, n: int = CANDIDATES, kinds=None, source=None) ->
                 sparse(conn, question, n, kinds, source)])
 
 
-MODES = {"hybrid": hybrid, "dense": dense, "sparse": sparse}
+def reranked(conn, question: str, n: int = CANDIDATES, kinds=None, source=None) -> list[str]:
+    """Hybrid top n, re-sorted by the cross-encoder (needs the 'rerank' uv group)."""
+    from . import rerank  # lazy: fastembed is optional
+
+    return rerank.rerank(conn, question, hybrid(conn, question, n, kinds, source))
+
+
+MODES = {"hybrid": hybrid, "dense": dense, "sparse": sparse, "rerank": reranked}
 
 
 def search(conn, question: str, top_k: int = 5, mode: str = "hybrid",

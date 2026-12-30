@@ -19,3 +19,16 @@ def test_cited_ids_keeps_only_given_sources_in_order():
     assert cited_ids(answer, ["a", "b"]) == ["b", "a"]
     assert cited_ids(answer, ["a"]) == ["a"]
 
+
+
+def test_rerank_sorts_by_cross_encoder_score(monkeypatch):
+    from gen_rel_rag import rerank
+
+    class FakeEncoder:
+        def rerank(self, question, docs):  # score = length of the passage
+            return [float(len(d)) for d in docs]
+
+    monkeypatch.setattr(rerank, "encoder", lambda: FakeEncoder())
+    monkeypatch.setattr(rerank, "passages", lambda conn, ids: ids)  # passage text = id
+    assert rerank.rerank(None, "q", ["bb", "a", "dddd", "ccc"]) == ["dddd", "ccc", "bb", "a"]
+    assert rerank.rerank(None, "q", []) == []
