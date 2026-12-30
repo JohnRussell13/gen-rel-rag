@@ -14,6 +14,8 @@ Each run is saved to data/runs/ for later comparison.
 import argparse
 import json
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -40,16 +42,20 @@ def retrieval_report(conn, qs: list[dict], k: int) -> dict:
     return report
 
 
-def run_pipeline(conn, graph, q: str, k: int, model: str) -> tuple[str, list[str], list]:
+def run_pipeline(conn, graph, q: dict, run: str, k: int, model: str) -> tuple[str, list[str]]:
     if graph is None:
-        ids = search.search(conn, q, k)
-        return generate.generate_answer(q, generate.fetch(conn, ids), model), ids, []
-    s = graph.invoke({"question": q})
-    return s["answer"], s["chunk_ids"], s["trace"]
+        ids = search.search(conn, q["question"], k)
+        return generate.generate_answer(q["question"], generate.fetch(conn, ids), model), ids
+    # The metadata lands on the run's root span in Phoenix, so the eval can find it again.
+    s = graph.invoke({"question": q["question"]},
+                     {"metadata": {"grr_run": run, "grr_q": q["n"]}})
+    return s["answer"], s["chunk_ids"]
 
 
-def component_report(results: list[dict], golden: dict[int, dict]) -> dict:
-    """Agent components, from the traces + gold labels.
+def component_report(records: dict[int, list[dict]], golden: dict[int, dict]) -> dict:
+    """Agent components, from the node records (Phoenix spans) + gold labels.
+
+    records: question n -> its nodes in order, as {node, ms, out}.
 
     grader: each grade call vs the truth "a gold chunk is among the graded
     chunks" (out-of-scope questions: never). rescue: first search had no gold,
@@ -58,11 +64,11 @@ def component_report(results: list[dict], golden: dict[int, dict]) -> dict:
     conf = {"tp": 0, "fp": 0, "fn": 0, "tn": 0}
     rescued = failed_first = unneeded = retries = 0
     ms: dict[str, list[int]] = {}
-    for r in results:
-        gold = set(golden[r["n"]]["gold"])
-        searches = [t["out"]["chunk_ids"] for t in r["trace"] if t["node"] == "retrieve"]
+    for n, nodes in records.items():
+        gold = set(golden[n]["gold"])
+        searches = [t["out"]["chunk_ids"] for t in nodes if t["node"] == "retrieve"]
         ids = []
-        for t in r["trace"]:
+        for t in nodes:
             ms.setdefault(t["node"], []).append(t["ms"])
             if t["node"] == "retrieve":
                 ids = t["out"]["chunk_ids"]
@@ -75,7 +81,7 @@ def component_report(results: list[dict], golden: dict[int, dict]) -> dict:
         retries += len(searches) - 1
         unneeded += len(searches) > 1 and bool(gold & set(searches[0]))
     print(f"""
-AGENT COMPONENTS  (from traces)
+AGENT COMPONENTS  (from Phoenix spans, {len(records)} runs)
   grader        TP {conf['tp']}  FP {conf['fp']}  FN {conf['fn']}  TN {conf['tn']}   """
           f"""(P = "relevant"; truth = gold chunk among graded chunks)
   retries       {retries}, unneeded {unneeded} (first search already had gold)
@@ -117,12 +123,13 @@ def main() -> None:
         print(f"\nANSWERS  (pipeline {args.pipeline}, model {args.model}, "
               f"judge {'off' if args.no_judge else args.judge_model})\n")
         results = []
+        run_id, since = uuid.uuid4().hex, datetime.now(timezone.utc)  # to find our spans
         for q in qs:
             generate.USAGE.update(calls=0, prompt_tokens=0, output_tokens=0)
             t0 = time.perf_counter()
-            answer, ids, trace = run_pipeline(conn, graph, q["question"], args.k, args.model)
+            answer, ids = run_pipeline(conn, graph, q, run_id, args.k, args.model)
             r = {"n": q["n"], "in_scope": q["in_scope"], "question": q["question"],
-                 "answer": answer, "retrieved": ids, "trace": trace, "seconds": round(time.perf_counter() - t0, 1),
+                 "answer": answer, "retrieved": ids, "seconds": round(time.perf_counter() - t0, 1),
                  **{f"answer_{k}": v for k, v in generate.USAGE.items()}}
             cited = metrics.citations(answer)
             r.update(refused=generate.is_refusal(answer), cited=cited,
@@ -169,7 +176,11 @@ def main() -> None:
         "llm_calls_mean": float(np.mean([r["answer_calls"] for r in results])),
     }
     if graph is not None:
-        summary["components"] = component_report(results, {q["n"]: q for q in qs})
+        if tracing.enabled():
+            records = tracing.node_records(run_id, since, expected=len(qs))
+            summary["components"] = component_report(records, {q["n"]: q for q in qs})
+        else:
+            print("\n(agent component metrics need Phoenix: start it and set GRR_TRACE=1)")
     run.update(summary=summary, questions=results)
     s = summary
     print(f"""

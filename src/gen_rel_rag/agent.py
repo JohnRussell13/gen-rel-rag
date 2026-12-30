@@ -47,7 +47,6 @@ class State(TypedDict, total=False):
     relevant: bool
     attempts: int
     answer: str
-    trace: list[dict]  # this turn, one record per node: {node, ms, out}
     history: Annotated[list[dict], operator.add]  # [{q, a}], appended each turn
 
 
@@ -70,22 +69,6 @@ GRADE_SCHEMA = {
     "properties": {"relevant": {"type": "boolean"}},
     "required": ["relevant"],
 }
-
-
-def traced(name: str, fn):
-    """Wrap a node: time it and append {node, ms, out} to state["trace"].
-
-    `out` is what the node returned (minus history); a node's input is the
-    output of the nodes before it, so the trace alone replays the whole turn.
-    """
-    def node(s: State) -> State:
-        t0 = time.perf_counter()
-        out = fn(s)
-        rec = {"node": name, "ms": round((time.perf_counter() - t0) * 1000),
-               "out": {k: v for k, v in out.items() if k != "history"}}
-        prev = [] if name == "condense" else s.get("trace", [])  # condense starts a turn
-        return {**out, "trace": prev + [rec]}
-    return node
 
 
 def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
@@ -131,7 +114,7 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None):
     g = StateGraph(State)
     for name, fn in [("condense", condense), ("retrieve", retrieve), ("grade", grade),
                      ("rewrite", rewrite), ("generate", answer)]:
-        g.add_node(name, traced(name, fn))
+        g.add_node(name, fn)
     g.add_edge(START, "condense")
     g.add_edge("condense", "retrieve")
     g.add_edge("retrieve", "grade")
@@ -159,14 +142,15 @@ def main() -> None:
             if not q:
                 break
             t0 = time.perf_counter()
-            s = graph.invoke({"question": q}, config)
+            steps = []  # graph.stream yields {node: its update} as each node finishes
+            for update in graph.stream({"question": q}, config, stream_mode="updates"):
+                for node, out in update.items():
+                    steps.append(node + (f" {out['query']!r}" if node == "rewrite" else "")
+                                 + (f" {out['relevant']}" if node == "grade" else ""))
+            s = graph.get_state(config).values
             print(f"\n{s['answer']}\n")
             if s["standalone"] != q:
                 print(f"  (understood as: {s['standalone']})")
-            steps = [f"{r['node']} ({r['ms'] / 1000:.0f}s)"
-                     + (f" {r['out']['query']!r}" if r["node"] == "rewrite" else "")
-                     + (f" {r['out']['relevant']}" if r["node"] == "grade" else "")
-                     for r in s["trace"]]
             print(f"  steps: {' -> '.join(steps)}   [{time.perf_counter() - t0:.0f}s]")
             print("  sources:", ", ".join(s["chunk_ids"]))
 
