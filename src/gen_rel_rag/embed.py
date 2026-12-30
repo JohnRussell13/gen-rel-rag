@@ -33,3 +33,12 @@ def embed_docs(chunks: list[dict], batch: int = 32) -> list[list[float]]:
 
 def embed_query(question: str) -> list[float]:
     return ollama.embed(model=MODEL, input=QUERY_PREFIX + question).embeddings[0]
+
+
+# For comparing two texts of the same type (e.g. an answer with a reference
+# answer) both sides get the same prefix, so neither is treated as the "query".
+SYMMETRIC_PREFIX = "clustering: "
+
+
+def embed_symmetric(texts: list[str]) -> list[list[float]]:
+    return ollama.embed(model=MODEL, input=[SYMMETRIC_PREFIX + t for t in texts]).embeddings
