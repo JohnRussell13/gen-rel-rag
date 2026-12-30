@@ -2,7 +2,7 @@
 
 Notation: R = ranked list of retrieved ids, R_k = its first k, G = set of gold ids.
 
-Retrieval (per question; the report averages over in-scope questions)
+Retrieval (per question; Phoenix averages over the in-scope questions)
   hit@k        1 if G ∩ R_k ≠ ∅ else 0                  "found anything?"
   recall@k     |G ∩ R_k| / |G|                          "found how much of the gold?"
   precision@k  |G ∩ R_k| / k                            "how much of the top k is gold?"
@@ -13,8 +13,8 @@ Retrieval (per question; the report averages over in-scope questions)
 Answer
   similarity   cos(e(answer), e(golden answer)) = a·b / (|a||b|), e = embedding
   faithfulness supported claims / all claims          (claims from the answer,
-               "supported" = backed by the retrieved chunks; LLM judge)
-  correctness  1 correct, 0.5 partial, 0 incorrect vs the golden answer (LLM judge)
+               "supported" = backed by the retrieved chunks; Ragas, LLM judge)
+  ctx recall   share of the golden answer's statements the chunks support (Ragas)
   refusal acc. (in-scope answered + out-of-scope refused) / all questions
   citations    cites any: ≥1 valid citation; cites gold: cites an id in G;
                invalid: cited ids that were not among the sources given
@@ -58,9 +58,6 @@ def mean_pairwise_cosine(vectors: list) -> float:
     sims = [cosine(vectors[i], vectors[j])
             for i in range(len(vectors)) for j in range(i + 1, len(vectors))]
     return sum(sims) / len(sims)
-
-
-CORRECTNESS_SCORE = {"correct": 1.0, "partial": 0.5, "incorrect": 0.0}
 
 
 # --- citations ---

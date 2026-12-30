@@ -45,7 +45,7 @@ def fetch(conn, ids: list[str]) -> list[dict]:
     return [by_id[i] for i in ids]  # keep retrieval order
 
 
-# Running token totals across llm() calls; the eval resets it per question.
+# Running token totals across llm() calls; grr-exp resets it per question.
 USAGE = {"calls": 0, "prompt_tokens": 0, "output_tokens": 0}
 
 
