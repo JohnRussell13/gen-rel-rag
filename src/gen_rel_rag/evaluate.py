@@ -1,9 +1,7 @@
-"""grr-eval: every metric on the golden set. Formulas are in metrics.py.
+"""grr-eval: answer metrics on the golden set. Formulas are in metrics.py.
+(Retrieval metrics moved to grr-exp, which runs them as Phoenix experiments.)
 
-Part 1, retrieval (no LLM, seconds): hit@k, recall@k, precision@k, MRR, nDCG@k
-for each search mode, on the in-scope questions.
-
-Part 2, answers (LLM, minutes): run the pipeline (plain retrieve+generate or the
+Answers (LLM, minutes): run the pipeline (plain retrieve+generate or the
 agent) on every question, then score: similarity to the golden answer (+ floor),
 faithfulness and correctness (LLM judge), refusals, citations, time and tokens.
 "gold in sources" per question tells retrieval failures from generation failures.
@@ -21,25 +19,6 @@ from pathlib import Path
 import numpy as np
 
 from . import agent, db, embed, generate, judge, metrics, search, tracing
-
-DEPTH = 20  # ranks looked at for MRR
-
-
-def retrieval_report(conn, qs: list[dict], k: int) -> dict:
-    report = {}
-    print(f"RETRIEVAL  ({len(qs)} in-scope questions, k={k})\n")
-    print(f"{'mode':<8} {'hit@k':>6} {'recall@k':>9} {'prec@k':>7} {'MRR':>6} {'nDCG@k':>7}")
-    for mode, fn in search.MODES.items():
-        rows = []
-        for q in qs:
-            ranked, gold = fn(conn, q["question"])[:DEPTH], set(q["gold"])
-            rows.append([metrics.hit_at_k(ranked, gold, k), metrics.recall_at_k(ranked, gold, k),
-                         metrics.precision_at_k(ranked, gold, k),
-                         metrics.reciprocal_rank(ranked, gold), metrics.ndcg_at_k(ranked, gold, k)])
-        m = np.mean(rows, axis=0)
-        report[mode] = dict(zip(["hit", "recall", "precision", "mrr", "ndcg"], m.round(3).tolist()))
-        print(f"{mode:<8} {m[0]:>6.2f} {m[1]:>9.2f} {m[2]:>7.2f} {m[3]:>6.2f} {m[4]:>7.2f}")
-    return report
 
 
 def run_pipeline(conn, graph, q: dict, run: str, k: int, model: str) -> tuple[str, list[str]]:
@@ -100,7 +79,6 @@ def main() -> None:
     ap.add_argument("--pipeline", choices=["plain", "agent"], default="plain")
     ap.add_argument("--model", default=generate.MODEL, help="answering model")
     ap.add_argument("--judge-model", default=judge.JUDGE_MODEL)
-    ap.add_argument("--retrieval-only", action="store_true", help="part 1 only (fast)")
     ap.add_argument("--no-judge", action="store_true", help="skip the LLM-judge metrics")
     args = ap.parse_args()
 
@@ -115,12 +93,8 @@ def main() -> None:
         if missing:
             raise SystemExit(f"gold ids not in the database: {sorted(missing)}")
 
-        run["retrieval"] = retrieval_report(conn, inq, args.k)
-        if args.retrieval_only:
-            return
-
         graph = agent.build(conn, args.model, args.k) if args.pipeline == "agent" else None
-        print(f"\nANSWERS  (pipeline {args.pipeline}, model {args.model}, "
+        print(f"ANSWERS  (pipeline {args.pipeline}, model {args.model}, "
               f"judge {'off' if args.no_judge else args.judge_model})\n")
         results = []
         run_id, since = uuid.uuid4().hex, datetime.now(timezone.utc)  # to find our spans
