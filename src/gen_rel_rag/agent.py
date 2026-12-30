@@ -34,7 +34,7 @@ from typing import Annotated, TypedDict
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from . import db, generate, search
+from . import db, generate, search, tracing
 
 MAX_RETRIES = 1  # rewrites after a failed grade; each retry costs 2 LLM calls
 
@@ -147,6 +147,7 @@ def main() -> None:
     ap.add_argument("-k", "--top-k", type=int, default=5)
     args = ap.parse_args()
 
+    tracing.setup()
     with db.connect() as conn:
         graph = build(conn, args.model, args.top_k, checkpointer=InMemorySaver())
         config = {"configurable": {"thread_id": str(uuid.uuid4())}}
