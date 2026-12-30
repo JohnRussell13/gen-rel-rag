@@ -33,6 +33,8 @@ class Chunk:
     title: str
     labels: list[str] = field(default_factory=list)   # labels defined in the chunk
     refs: list[str] = field(default_factory=list)     # labels an example illustrates
+    defines: list[str] = field(default_factory=list)  # term keys defined here (\defterm)
+    uses: list[str] = field(default_factory=list)     # term keys used here (\useterm)
     latex: str = ""        # raw LaTeX of the block
     text: str = ""         # cleaned text used for embedding and keyword search
 
@@ -143,6 +145,19 @@ def env_title(name: str, body_start: str) -> tuple[str, list[str], str]:
     return "", [], s
 
 
+DEFTERM = re.compile(r"\\defterm\{([^}]*)\}")
+USETERM = re.compile(r"\\useterm\{([^}]*)\}")
+
+
+def terms(latex: str) -> tuple[list[str], list[str]]:
+    """(defined, used) term keys, in order of first appearance. \\defterm{key}{text}
+    marks where a term is defined, \\useterm{key}{text} every later use; these are
+    the edges of the term graph. A term used in the chunk that defines it is not a use."""
+    defines = list(dict.fromkeys(DEFTERM.findall(latex)))
+    uses = [k for k in dict.fromkeys(USETERM.findall(latex)) if k not in defines]
+    return defines, uses
+
+
 def chunk_file(path: Path, root: Path) -> list[Chunk]:
     raw = strip_comments(path.read_text())
     source = "examples" if "examples" in path.parts else "notes"
@@ -157,8 +172,10 @@ def chunk_file(path: Path, root: Path) -> list[Chunk]:
         text = clean("\n".join(prose))
         if len(text) >= MIN_PROSE_CHARS:
             n += 1
+            latex = "\n".join(prose).strip()
+            d, u = terms(latex)
             chunks.append(Chunk(f"{rel}#p{n}", source, rel, "prose", chapter, section, "",
-                                latex="\n".join(prose).strip(), text=text))
+                                defines=d, uses=u, latex=latex, text=text))
         prose = []
 
     token = re.compile(r"\\(chapter|section|subsection)\*?\{|\\why\{|\\begin\{(" +
@@ -183,8 +200,9 @@ def chunk_file(path: Path, root: Path) -> list[Chunk]:
             body, j = read_braced(raw, m.end() - 1)
             flush_prose()
             n += 1
+            d, u = terms(body)
             chunks.append(Chunk(f"{rel}#why", source, rel, "why", chapter, section,
-                                "Why this chapter", latex=body.strip(),
+                                "Why this chapter", defines=d, uses=u, latex=body.strip(),
                                 text=clean(body)))
             i = j
             continue
@@ -194,7 +212,8 @@ def chunk_file(path: Path, root: Path) -> list[Chunk]:
         title, refs, rest = env_title(name, raw[m.end():end])
         labels = re.findall(r"\\label\{([^}]*)\}", block)
         # \defterm{key}{...} also defines the label def:key (used by \mpitem and examples)
-        labels += [f"def:{k}" for k in re.findall(r"\\defterm\{([^}]*)\}", block)]
+        defines, uses = terms(block)
+        labels += [f"def:{k}" for k in defines]
         flush_prose()
         if name == "intuition" and chunks and chunks[-1].labels:
             refs = list(chunks[-1].labels)   # a comment box explains the item right before it
@@ -202,7 +221,7 @@ def chunk_file(path: Path, root: Path) -> list[Chunk]:
         cid = f"{rel}#{labels[0]}" if labels else f"{rel}#{name}{n}"
         head = f"{KIND_NAMES.get(name, name.capitalize())}: {clean(title)}" if title else KIND_NAMES.get(name, name.capitalize())
         chunks.append(Chunk(cid, source, rel, name, chapter, section, clean(title),
-                            labels, refs, block.strip(), head + "\n" + clean(rest)))
+                            labels, refs, defines, uses, block.strip(), head + "\n" + clean(rest)))
         i = end
     flush_prose()
     return chunks
