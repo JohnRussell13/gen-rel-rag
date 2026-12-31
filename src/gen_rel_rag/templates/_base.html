@@ -20,7 +20,8 @@
       delimiters: [{left: "\\[", right: "\\]", display: true}, {left: "$$", right: "$$", display: true},
                    {left: "\\(", right: "\\)", display: false}, {left: "$", right: "$", display: false}] });
   }
-  document.addEventListener("DOMContentLoaded", () => renderMath(document.body));
+  // every piece of content htmx adds (and the page itself) gets its math rendered
+  htmx.onLoad((el) => renderMath(el));
 </script>
 {% block head %}{% endblock %}
 </head>
