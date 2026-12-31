@@ -1,5 +1,9 @@
 """Quiz questions for the learning app, written and graded by the local model.
 
+Questions are written from the definition plus the notes' own intuition box and
+worked examples for it (learn._material), so they ask about concrete objects from
+the notes rather than invented counterexamples.
+
 A quiz on one definition chunk is a set of QUESTIONS questions:
 
     choice  multiple choice: 4 options, one right, a one-sentence reason (graded exactly)
@@ -30,18 +34,22 @@ PASS = 2  # correct answers (of QUESTIONS) that mark the definition known
 _lock = threading.Lock()  # grr-api serves requests in threads: one read-modify-write of the cache at a time
 
 PROMPT = f"""You write quiz questions for a student learning from lecture notes on general
-relativity and differential geometry. From the definition below write:
+relativity and differential geometry. You get a DEFINITION from the notes and, when the
+notes have them, its INTUITION box and worked EXAMPLEs. Write:
 
 - {CHOICE} multiple-choice question: exactly 4 options, exactly one correct; the wrong ones
   are plausible mistakes. "answer" is the index (0-3) of the correct option, "explain" one
   sentence saying why it is correct.
 - {OPEN} open questions the student answers in a sentence or two, with a short model answer.
 
-Test understanding, not recall of the wording: ask for an example or a non-example, what
-fails if a condition is dropped, why the definition needs some ingredient, or what follows
-from it. Do not ask the student to pick or restate the definition itself.
+Build the questions on the concrete material: a specific object or example from the EXAMPLEs
+(does it satisfy the definition, and why? what does the example show?), or the idea in the
+INTUITION. Only without examples, ask about a standard example the definition applies to.
+Every model answer must contain the concrete reason or object, taken from the material, and
+must not just restate the question. Do not ask the student to pick or restate the definition,
+and do not ask "what happens if a condition is dropped".
 Put the options only in "options", never in the question text.
-Keep LaTeX math in $...$, as in the definition."""
+Keep LaTeX math in $...$, as in the notes."""
 
 SCHEMA = {
     "type": "object",
@@ -62,12 +70,14 @@ SCHEMA = {
 }
 
 GRADE = """You grade a student's answer to a quiz question about lecture notes on general
-relativity and differential geometry. Judge it against the definition and the model answer.
-The student may use other words or a different correct example; judge the mathematics.
+relativity and differential geometry. Judge it against the material from the notes and the
+model answer. The student may use other words or a different correct example; judge the
+mathematics. If the model answer is wrong or does not answer the question, judge by the
+material instead and do not penalise the student for disagreeing with it.
 
 verdict: "correct" (right and complete enough), "partly" (on the right track, but something
 important is missing or wrong) or "wrong". feedback: one or two sentences to the student
-saying what is right and what is missing. Keep LaTeX math in $...$."""
+saying what is right and what is missing, addressed to them as "you". Keep LaTeX math in $...$."""
 
 GRADE_SCHEMA = {
     "type": "object",
@@ -159,7 +169,7 @@ def grade(definition: str, q: dict, answer: str) -> dict:
         return {"verdict": "wrong", "feedback": "No answer given."}
     out = parse(generate.llm([
         {"role": "system", "content": GRADE},
-        {"role": "user", "content": f"Definition:\n{definition}\n\nQuestion: {q['question']}\n\n"
+        {"role": "user", "content": f"Material from the notes:\n{definition}\n\nQuestion: {q['question']}\n\n"
                                     f"Model answer: {q['answer']}\n\nStudent answer: {answer}"}],
         format=GRADE_SCHEMA))
     verdict = out.get("verdict") if out.get("verdict") in ("correct", "partly", "wrong") else "wrong"

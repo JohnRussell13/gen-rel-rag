@@ -316,9 +316,21 @@ def ask(request: Request, name: str, question: str = Form(..., min_length=1),
 # --- quiz ---
 
 
-def _text(d: dict) -> str:
+EXAMPLES = 3  # worked examples from the notes given to the quiz model
+EXAMPLE_CHARS = 1500
+
+
+def _material(d: dict) -> str:
+    """What the quiz model writes and grades from: the definition, plus the notes' own
+    intuition box and worked examples that refer to it (the same ones the card links)."""
     with db.connect() as conn:
-        return conn.execute("SELECT text FROM chunks WHERE id = %s", (d["id"],)).fetchone()[0]
+        text, labels = conn.execute("SELECT text, labels FROM chunks WHERE id = %s", (d["id"],)).fetchone()
+        linked = conn.execute("SELECT kind, text FROM chunks WHERE refs && %s AND kind IN ('intuition', 'exm') "
+                              "ORDER BY kind, id", (labels,)).fetchall()
+    parts = [f"DEFINITION\n{text}"]
+    parts += [f"INTUITION (from the notes)\n{t}" for k, t in linked if k == "intuition"][:1]
+    parts += [f"EXAMPLE (from the notes)\n{t[:EXAMPLE_CHARS]}" for k, t in linked if k == "exm"][:EXAMPLES]
+    return "\n\n".join(parts)
 
 
 @router.get("/learn/quiz/{name}", response_class=HTMLResponse)
@@ -340,7 +352,7 @@ def quiz_page(request: Request, name: str) -> HTMLResponse:
 def quiz_questions(request: Request, name: str, new: bool = False) -> HTMLResponse:
     """The newest question set (new=true writes another); each load is a new attempt."""
     d, term = _resolve(name, definitions())
-    n, qs = quiz.questions(d["id"], _text(d), new=new)
+    n, qs = quiz.questions(d["id"], _material(d), new=new)
     return templates.TemplateResponse(request, "_quiz_questions.html", {
         "questions": qs, "set": n, "attempt": str(uuid.uuid4()), "term": {"term": term},
         "n": len(qs), "pass": quiz.PASS, "results": [None] * len(qs)})
@@ -358,7 +370,7 @@ def quiz_answer(request: Request, name: str, attempt: str = Form(...), set: int 
     if item["type"] == "choice":
         graded = {"verdict": "correct" if choice == item["answer"] else "wrong", "feedback": item["explain"]}
     else:
-        graded = quiz.grade(_text(d), item, text)
+        graded = quiz.grade(_material(d), item, text)
     results = record_answer(attempt, d["id"], q, graded["verdict"], len(qs))
     passed = results.count("correct") >= quiz.PASS
     if passed:
