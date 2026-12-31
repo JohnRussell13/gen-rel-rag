@@ -22,9 +22,13 @@
       <h2>What needs what</h2>
       <div class="legend"><span><span class="dot known"></span>known</span><span><span class="dot ready"></span>ready</span><span><span class="dot locked"></span>locked</span></div>
       <span class="none" id="count"></span>
+      <div class="seg" role="radiogroup" aria-label="Layout">
+        <label><input type="radio" name="layout" value="dag"> Left to right</label>
+        <label><input type="radio" name="layout" value="free"> Free</label>
+      </div>
     </div>
     <div id="net"></div>
-    <div class="none hint">Left to right: a definition comes after everything it needs. Click a definition to open it.</div>
+    <div class="none hint">Left to right: a definition comes after everything it needs. Free: drag definitions around. Click a definition to open it.</div>
   </section>
 </main>
 <script>
@@ -38,15 +42,26 @@
     id: n.id, label: n.label, title: n.title, link: n.link, shape: "dot", size: n.id === OPEN ? 14 : 9,
     color: {...look[n.status], highlight: look[n.status], hover: look[n.status]}, borderWidth: n.status === "ready" ? 3 : 1,
     font: {face: "Public Sans", size: 13, color: n.status === "locked" ? "#6B7080" : "#1B1D21", bold: n.id === OPEN}});
-  // left to right: the needs graph has no cycles (every arrow points back in the notes)
-  const options = {
-    edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"},
-            smooth: {type: "cubicBezier", forceDirection: "horizontal", roundness: 0.5}, width: 1},
+  // two layouts: "dag" = columns left to right (arrows that close a cycle are ignored for
+  // the columns), "free" = a force-directed network you can drag around
+  const base = {
+    edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"}, width: 1},
     nodes: {widthConstraint: {maximum: 170}},
-    layout: {hierarchical: {direction: "LR", levelSeparation: 230, nodeSpacing: 70, treeSpacing: 80,
-                            blockShifting: true, edgeMinimization: true, parentCentralization: true}},
-    physics: false,
     interaction: {hover: true, tooltipDelay: 150}};
+  const layouts = {
+    dag: {...base, edges: {...base.edges, smooth: {type: "cubicBezier", forceDirection: "horizontal", roundness: 0.5}},
+          layout: {hierarchical: {direction: "LR", levelSeparation: 230, nodeSpacing: 70, treeSpacing: 80,
+                                  blockShifting: true, edgeMinimization: true, parentCentralization: true}},
+          physics: false},
+    free: {...base, edges: {...base.edges, smooth: false},
+           physics: {solver: "forceAtlas2Based", forceAtlas2Based: {gravitationalConstant: -60, springLength: 90},
+                     stabilization: {iterations: 400}}},
+  };
+  let mode = localStorage.getItem("grr-graph-layout") || "dag";
+  document.querySelector(`input[name=layout][value=${mode}]`).checked = true;
+  document.querySelectorAll("input[name=layout]").forEach((r) => r.addEventListener("change", () => {
+    mode = r.value; localStorage.setItem("grr-graph-layout", mode); draw();
+  }));
 
   // column = length of the longest chain of shown prerequisites. Arrows that closed a
   // cycle ("loop", dropped on the server) are drawn dashed and ignored here, so this
@@ -75,9 +90,11 @@
     document.getElementById("count").textContent = `${nodes.length} definitions, ${edges.length} arrows`;
     const level = levels(nodes, edges);
     if (net) net.destroy();
-    net = new vis.Network(el, {nodes: new vis.DataSet(nodes.map((n) => ({...node(n), level: level[n.id]}))),
-                               edges: new vis.DataSet(edges.map((e) => e.loop ? {...e, dashes: true, title: "closes a cycle: not counted as a prerequisite"} : e))}, options);
-    net.once("afterDrawing", () => (shown.has(OPEN) && nodes.length > 30 ? net.focus(OPEN, {scale: 0.9}) : net.fit()));
+    net = new vis.Network(el, {nodes: new vis.DataSet(nodes.map((n) => mode === "dag" ? {...node(n), level: level[n.id]} : node(n))),
+                               edges: new vis.DataSet(edges.map((e) => e.loop ? {...e, dashes: true, title: "closes a cycle: not counted as a prerequisite"} : e))}, layouts[mode]);
+    const frame = () => (shown.has(OPEN) && nodes.length > 30 ? net.focus(OPEN, {scale: 0.9}) : net.fit());
+    if (mode === "dag") net.once("afterDrawing", frame);
+    else net.once("stabilizationIterationsDone", () => { net.setOptions({physics: false}); frame(); });
     net.on("click", (e) => { if (e.nodes.length) location.href = "/learn/term/" + encodeURIComponent(byId[e.nodes[0]].link); });
     net.on("hoverNode", () => (el.style.cursor = "pointer"));
     net.on("blurNode", () => (el.style.cursor = "default"));
