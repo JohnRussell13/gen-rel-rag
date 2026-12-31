@@ -226,7 +226,7 @@ def learn(request: Request, name: str | None = None) -> HTMLResponse:
         c = card(conn, d, defs, status, term)
     ready = sorted((x for x in defs.values() if status[x["id"]] == "ready"), key=lambda x: x["order"])
     n_known = sum(s == "known" for s in status.values())
-    ctx = {"term": c, "tree": tree(defs, status), "macros": json.dumps(macros()),
+    ctx = {"term": c, "css_v": int((HERE / "static/learn.css").stat().st_mtime), "tree": tree(defs, status), "macros": json.dumps(macros()),
            "progress": {"known": n_known, "total": len(defs), "pct": round(100 * n_known / len(defs))},
            "next": [{"name": x["name"], "link": x["terms"][0], "chapter": x["chapter"]} for x in ready[:5]]}
     if request.headers.get("HX-Request") and request.headers.get("HX-Target") == "card":
