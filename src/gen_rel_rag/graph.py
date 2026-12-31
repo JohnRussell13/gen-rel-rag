@@ -14,6 +14,12 @@ Topic hierarchy, drilled into with HAS (topic -> subtopic -> term):
 
     (:Chapter {name, order})-[:HAS]->(:Section {name, order})-[:HAS]->(:Term)
         each term under the section (or chapter intro) that defines it
+    (:Chapter)-[:USES {links}]->(:Chapter), (:Section)-[:USES {links}]->(:Section)
+        derived: how many term USES links go from one to the other
+    (:Chapter)-[:NEXT]->(:Chapter)   reading order
+
+In retrieval (search mode "graph"): expand() adds the definitions of the terms
+the top chunks use; summaries() gives the chapter summaries for --global answers.
 
 LLM text (grr-graph summarize, cached in data/graph_llm.json by content hash, so
 only new or changed items cost a call; load re-applies the cache):
@@ -37,6 +43,7 @@ import argparse
 import hashlib
 import json
 import os
+import time
 from pathlib import Path
 
 URI = os.environ.get("GRR_NEO4J_URI", "bolt://localhost:7687")
@@ -47,6 +54,17 @@ def driver():
     from neo4j import GraphDatabase
 
     return GraphDatabase.driver(URI, auth=AUTH)
+
+
+_shared = None
+
+
+def shared_driver():
+    """One long-lived driver for per-question queries (expand, summaries)."""
+    global _shared
+    if _shared is None:
+        _shared = driver()
+    return _shared
 
 
 KIND = {"intuition": "Comment", "physics": "Physics", "exm": "Example", "prose": "Text"}
@@ -134,6 +152,11 @@ LOAD = [
      "OPTIONAL MATCH (se:Section {chapter: r.chapter, name: r.section}) "
      "MATCH (ch:Chapter {name: r.chapter}) "
      "WITH t, coalesce(se, ch) AS parent CREATE (parent)-[:HAS]->(t)", "term_parents"),
+    ("MATCH (ca:Chapter)-[:HAS*1..2]->(:Term)-[:USES]->(:Term)<-[:HAS*1..2]-(cb:Chapter) "
+     "WHERE ca <> cb WITH ca, cb, count(*) AS n CREATE (ca)-[:USES {links: n}]->(cb)", None),
+    ("MATCH (sa:Section)-[:HAS]->(:Term)-[:USES]->(:Term)<-[:HAS]-(sb:Section) "
+     "WHERE sa <> sb WITH sa, sb, count(*) AS n CREATE (sa)-[:USES {links: n}]->(sb)", None),
+    ("MATCH (a:Chapter), (b:Chapter {order: a.order + 1}) CREATE (a)-[:NEXT]->(b)", None),
 ]
 
 
@@ -147,6 +170,34 @@ def load(chunks_path: Path) -> None:
           f"{len(rows['term_uses'])} term USES into {URI}")
     if CACHE.exists():
         apply_llm(json.loads(CACHE.read_text()))
+
+
+# --- graph in retrieval ---
+
+def expand(ids: list[str], extra: int = 3) -> list[str]:
+    """Definitions of the terms the given chunks use, not already among them: the ones
+    used by most of the chunks first, then by the best-ranked chunk."""
+    recs = shared_driver().execute_query(
+        "UNWIND range(0, size($ids) - 1) AS rank "
+        "MATCH (c:Chunk {id: $ids[rank]})-[:USES]->(:Term)<-[:DEFINES]-(d:Chunk) "
+        "WHERE NOT d.id IN $ids "
+        "WITH d, count(DISTINCT c) AS used_by, min(rank) AS first "
+        "RETURN d.id AS id ORDER BY used_by DESC, first, id LIMIT $extra",
+        {"ids": ids, "extra": extra}).records
+    return [r["id"] for r in recs]
+
+
+def summaries() -> list[dict]:
+    """One source per chapter, in reading order: its LLM summary and its sections.
+    Shaped like chunks (id, kind, text), so the normal answer prompt can use them."""
+    recs = shared_driver().execute_query(
+        "MATCH (c:Chapter) WHERE c.summary IS NOT NULL "
+        "OPTIONAL MATCH (c)-[:HAS]->(s:Section) WITH c, s ORDER BY s.order "
+        "WITH c, collect(s.name) AS sections ORDER BY c.order "
+        "RETURN c.name AS name, c.summary AS summary, sections").records
+    return [{"id": f"chapter:{r['name']}", "kind": "chapter summary",
+             "text": r["summary"] + ("\nSections: " + "; ".join(r["sections"]) if r["sections"] else "")}
+            for r in recs]
 
 
 # --- LLM names and summaries ---
@@ -195,8 +246,14 @@ def summarize(chunks_path: Path, model: str) -> dict:
     chunks = [json.loads(line) for line in chunks_path.open()]
     cache = json.loads(CACHE.read_text()) if CACHE.exists() else {}
     names, sections, chapters = (cache.setdefault(k, {}) for k in ("chunks", "sections", "chapters"))
-    ask = lambda system, text: generate.llm(  # noqa: E731
-        [{"role": "system", "content": system}, {"role": "user", "content": text}], model)
+    def ask(system: str, text: str) -> str:
+        msgs = [{"role": "system", "content": system}, {"role": "user", "content": text}]
+        try:
+            return generate.llm(msgs, model)
+        except Exception as e:  # Ollama restarts its runner when memory runs low: retry once
+            print(f"  retrying after {type(e).__name__}", flush=True)
+            time.sleep(10)
+            return generate.llm(msgs, model)
 
     def save():
         CACHE.write_text(json.dumps(cache, indent=1, ensure_ascii=False))
@@ -219,7 +276,7 @@ def summarize(chunks_path: Path, model: str) -> dict:
         source = f"Section: {section} (chapter: {chapter})\n\n" + "\n\n".join(
             c["text"][:600] for c in cs)[:10000]
         _cached(sections, f"{chapter} / {section}", source, lambda: _plain(ask(SECTION_SUMMARY, source)))
-    save()
+        save()
     print(f"  section summaries {len(by_section)}", flush=True)
 
     for chapter in dict.fromkeys(c["chapter"] for c in notes):
@@ -229,7 +286,7 @@ def summarize(chunks_path: Path, model: str) -> dict:
             continue
         source = f"Chapter: {chapter}\nMotivation: {why}\n\nSections:\n" + "\n".join(parts)
         _cached(chapters, chapter, source, lambda: _plain(ask(CHAPTER_SUMMARY, source)))
-    save()
+        save()
     print(f"  chapter summaries {len(chapters)}", flush=True)
     apply_llm(cache)
     return cache

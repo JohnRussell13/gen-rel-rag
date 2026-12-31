@@ -32,3 +32,11 @@ def test_rerank_sorts_by_cross_encoder_score(monkeypatch):
     monkeypatch.setattr(rerank, "passages", lambda conn, ids: ids)  # passage text = id
     assert rerank.rerank(None, "q", ["bb", "a", "dddd", "ccc"]) == ["dddd", "ccc", "bb", "a"]
     assert rerank.rerank(None, "q", []) == []
+
+
+def test_graph_mode_inserts_definitions_after_the_top_k(monkeypatch):
+    from gen_rel_rag import graph, search
+    monkeypatch.setattr(search, "hybrid", lambda *a, **k: ["a", "b", "c", "d"])
+    monkeypatch.setattr(graph, "expand", lambda ids, extra: ["d", "x"])
+    assert search.expanded(None, "q", top_k=2) == ["a", "b", "d", "x", "c"]
+    assert search.search(None, "q", top_k=2, mode="graph") == ["a", "b", "d", "x", "c"][:2 + search.EXTRA]
