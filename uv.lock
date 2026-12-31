@@ -1240,6 +1240,7 @@ dependencies = [
     { name = "ollama" },
     { name = "pgvector" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "python-multipart" },
     { name = "uvicorn" },
 ]
 
@@ -1269,6 +1270,7 @@ requires-dist = [
     { name = "ollama", specifier = ">=0.6.5" },
     { name = "pgvector", specifier = ">=0.5.1" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.11" },
+    { name = "python-multipart", specifier = ">=0.0.37" },
     { name = "uvicorn", specifier = ">=0.58.0" },
 ]
 

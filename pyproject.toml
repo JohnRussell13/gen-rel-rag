@@ -13,6 +13,7 @@ dependencies = [
     "ollama>=0.6.5",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.11",
+    "python-multipart>=0.0.37",
     "uvicorn>=0.58.0",
 ]
 
@@ -25,6 +26,7 @@ grr-chat = "gen_rel_rag.agent:main"
 grr-exp = "gen_rel_rag.experiments:main"
 grr-api = "gen_rel_rag.api:main"
 grr-graph = "gen_rel_rag.graph:main"
+grr-quiz-review = "gen_rel_rag.quiz_review:main"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]

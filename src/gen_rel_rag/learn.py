@@ -239,6 +239,24 @@ def record_answer(attempt: str, def_id: str, q: int, verdict: str, n: int) -> li
     return [rows.get(i) for i in range(n)]
 
 
+def add_flag(def_id: str, item: dict, answer: str, verdict: str, feedback: str, comment: str) -> None:
+    """A student marks a quiz question as bad; grr-quiz-review judges the flags later."""
+    with closing(_progress()) as con, con:
+        con.execute("CREATE TABLE IF NOT EXISTS flags (id INTEGER PRIMARY KEY, at TEXT NOT NULL, def_id TEXT,"
+                    " item TEXT, answer TEXT, verdict TEXT, feedback TEXT, comment TEXT)")
+        con.execute("INSERT INTO flags (at, def_id, item, answer, verdict, feedback, comment)"
+                    " VALUES (datetime('now'), ?, ?, ?, ?, ?, ?)",
+                    (def_id, json.dumps(item, ensure_ascii=False), answer, verdict, feedback, comment))
+
+
+def flags() -> list[dict]:
+    with closing(_progress()) as con:
+        con.row_factory = sqlite3.Row
+        if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'flags'").fetchone():
+            return []
+        return [{**dict(r), "item": json.loads(r["item"])} for r in con.execute("SELECT * FROM flags ORDER BY id")]
+
+
 # --- pages ---
 
 
@@ -379,6 +397,18 @@ def quiz_answer(request: Request, name: str, attempt: str = Form(...), set: int 
         "i": q, "item": item, "choice": choice, "text": text, **graded, "results": results,
         "passed": passed, "done": None not in results, "n": len(qs), "pass": quiz.PASS,
         "term": {"term": term}})
+
+
+@router.post("/learn/quiz/{name}/flag", response_class=HTMLResponse)
+def quiz_flag(name: str, set: int = Form(...), q: int = Form(...), answer: str = Form(""),
+              verdict: str = Form(""), feedback: str = Form(""), comment: str = Form("")) -> HTMLResponse:
+    d, _ = _resolve(name, definitions())
+    try:
+        item = quiz.get_set(d["id"], set)[q]
+    except (FileNotFoundError, KeyError, IndexError):
+        raise HTTPException(422, "no such question")
+    add_flag(d["id"], item, answer, verdict, feedback, comment.strip())
+    return HTMLResponse('<div class="flagged">Flagged. Thanks: it will be checked by a stronger model.</div>')
 
 
 # --- graph ---
