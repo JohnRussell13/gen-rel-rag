@@ -339,9 +339,15 @@ def quiz_answer(request: Request, name: str, attempt: str = Form(...), q: int = 
 # --- graph ---
 
 
+def group_key(d: dict) -> str:
+    """The graph menu's group of a definition: its chapter and section."""
+    return f"{d['chapter']}|{d['section'] or ''}"
+
+
 def graph_data(defs: dict, status: dict[str, str]) -> dict:
     """vis-network nodes (definitions) and edges (needs -> definition)."""
     return {"nodes": [{"id": i, "label": d["name"], "status": status[i], "link": d["terms"][0],
+                       "group": group_key(d),
                        "title": f"{d['num'] or ''} {d['chapter'] or ''}".strip()} for i, d in defs.items()],
             "edges": [{"from": n, "to": i} for i, d in defs.items() for n in d["needs"]]}
 
@@ -354,4 +360,5 @@ def graph_page(request: Request, term: str | None = None) -> HTMLResponse:
     status = statuses(defs, known() & defs.keys())
     return templates.TemplateResponse(request, "graph.html", {
         "term": {"term": t, "id": d["id"], "name": d["name"]}, **_page(), "view": "graph",
-        "progress": _progress_bar(status), "graph": json.dumps(graph_data(defs, status))})
+        "progress": _progress_bar(status), "graph": json.dumps(graph_data(defs, status)),
+        "tree": tree(defs, status)})

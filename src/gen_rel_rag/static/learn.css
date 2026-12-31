@@ -131,4 +131,15 @@ main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px; align-item
 .graph-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-bottom: 10px; }
 .graph-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .graph-head .legend { margin: 0; }
-#net { height: calc(100vh - 170px); min-height: 480px; border: 1px solid #ECECE7; border-radius: 10px; }
+#net { height: calc(100vh - 190px); min-height: 480px; border: 1px solid #ECECE7; border-radius: 10px; }
+
+/* graph menu: what to show */
+.pick label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.pick input { margin: 0; accent-color: var(--ink); }
+.pick .all { padding: 7px 8px; font-size: 14px; font-weight: 600; }
+.pick summary label { flex: 1; }
+.pick .sec { padding: 5px 8px 5px 36px; font-size: 14px; color: var(--ink); border-radius: 6px; }
+.pick .sec:hover { background: #F6F6F3; }
+.pick .sec .n { margin-left: auto; font-size: 12px; color: var(--muted); }
+.graph { flex: 999 1 520px; min-width: 0; }
+.graph .hint { margin-top: 8px; font-size: 13px; }

@@ -57,8 +57,9 @@ def test_quiz_answers_count_first_try_only(tmp_path, monkeypatch):
 
 
 def test_graph_edges_go_from_need_to_definition():
-    defs = {"t": {"name": "Topology", "terms": ["topology"], "needs": [], "num": 1, "chapter": "Topology"},
-            "c": {"name": "Continuous", "terms": ["continuous"], "needs": ["t"], "num": 1, "chapter": "Topology"}}
+    defs = {"t": {"name": "Topology", "terms": ["topology"], "needs": [], "num": 1, "chapter": "Topology", "section": None},
+            "c": {"name": "Continuous", "terms": ["continuous"], "needs": ["t"], "num": 1, "chapter": "Topology", "section": "Maps"}}
     g = learn.graph_data(defs, {"t": "known", "c": "ready"})
     assert g["edges"] == [{"from": "t", "to": "c"}]
     assert [n["status"] for n in g["nodes"]] == ["known", "ready"]
+    assert [n["group"] for n in g["nodes"]] == ["Topology|", "Topology|Maps"]
