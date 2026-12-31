@@ -15,6 +15,7 @@ the term graph in Neo4j; chunk text (definition, comment box, examples) from
 Postgres; which definitions you know from a small SQLite file (data/progress.db).
 """
 
+import graphlib
 import json
 import os
 import re
@@ -119,6 +120,25 @@ def entry_name(terms: list[str]) -> str:
     return text[:1].upper() + text[1:]
 
 
+def break_cycles(needs: dict[str, list[str]], order: dict[str, int]) -> set[tuple[str, str]]:
+    """Make the needs graph a DAG: while it has a cycle, drop the cycle's arrow that
+    points furthest forward in the notes (most likely a forward reference, not a real
+    prerequisite). Returns the dropped (need, definition) pairs; needs is not changed.
+    With these notes nothing is dropped, but other notes may have cycles."""
+    needs = {i: list(ns) for i, ns in needs.items()}
+    dropped: set[tuple[str, str]] = set()
+    while True:
+        try:
+            graphlib.TopologicalSorter(needs).prepare()
+            return dropped
+        except graphlib.CycleError as e:
+            cycle = e.args[1]  # [a, b, ..., a]: each node is needed by the next one
+            edges = [(cycle[k], cycle[k + 1]) for k in range(len(cycle) - 1)]  # (need, definition)
+            need, d = max(edges, key=lambda e: order[e[0]] - order[e[1]])
+            needs[d].remove(need)
+            dropped.add((need, d))
+
+
 @cache
 def definitions() -> dict:
     """All definitions, with needs/unlocks between them. Cached: the graph changes
@@ -132,6 +152,10 @@ def definitions() -> dict:
         r["needs"] = sorted({by_term[u] for u in r.pop("uses") if u in by_term} - {r["id"]},
                             key=lambda i: defs[i]["order"])
         r["unlocks"] = []
+    loops = break_cycles({i: r["needs"] for i, r in defs.items()}, {i: r["order"] for i, r in defs.items()})
+    for need, d in loops:  # kept for the graph (dashed), ignored for locking and layout
+        defs[d]["needs"].remove(need)
+        defs[d].setdefault("loop_needs", []).append(need)
     for r in rows:
         for n in r["needs"]:
             defs[n]["unlocks"].append(r["id"])
@@ -358,7 +382,8 @@ def graph_data(defs: dict, status: dict[str, str]) -> dict:
     return {"nodes": [{"id": i, "label": d["name"], "status": status[i], "link": d["terms"][0],
                        "group": group_key(d),
                        "title": f"{d['num'] or ''} {d['chapter'] or ''}".strip()} for i, d in defs.items()],
-            "edges": [{"from": n, "to": i} for i, d in defs.items() for n in d["needs"]]}
+            "edges": [{"from": n, "to": i} for i, d in defs.items() for n in d["needs"]]
+            + [{"from": n, "to": i, "loop": True} for i, d in defs.items() for n in d.get("loop_needs", [])]}
 
 
 @router.get("/learn/graph", response_class=HTMLResponse)
