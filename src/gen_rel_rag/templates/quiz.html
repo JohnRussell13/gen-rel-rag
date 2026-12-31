@@ -1,0 +1,27 @@
+{% extends "_base.html" %}
+{% block title %}Quiz: {{ term.name }}{% endblock %}
+{% block head %}
+<script>document.addEventListener("htmx:afterSwap", (e) => renderMath(e.detail.target));</script>
+{% endblock %}
+{% block body %}
+<main>
+  <section class="panel quiz" aria-label="Quiz">
+    <div>
+      <div class="crumb">Quiz · {% if term.num %}Chapter {{ term.num }} {% endif %}{{ term.chapter }}</div>
+      <h1>{{ term.name }}</h1>
+    </div>
+    <div id="questions" hx-get="/learn/quiz/{{ term.term | urlencode }}/questions" hx-trigger="load"
+         hx-vals='{"attempt": "{{ attempt }}"}'>
+      <p class="none">Writing questions from the definition… (the first time takes the local model about half a minute)</p>
+    </div>
+    <div id="retry"></div>
+  </section>
+  <aside class="panel side" aria-label="Quiz rules">
+    <div class="label">This definition</div>
+    <div id="score">{% include "_quiz_score.html" %}</div>
+    <p>{{ pass }} of {{ n }} correct marks it <b>known</b>.{% if term.unlocks_tags %} It then helps unlock:{% endif %}</p>
+    {% if term.unlocks_tags %}<div class="tags">{% for t in term.unlocks_tags %}<a class="tag unlock" href="/learn/term/{{ t.link | urlencode }}"><span class="dot {{ t.status }}"></span>{{ t.name }}</a>{% endfor %}</div>{% endif %}
+    <a href="/learn/term/{{ term.term | urlencode }}">Back to the definition</a>
+  </aside>
+</main>
+{% endblock %}

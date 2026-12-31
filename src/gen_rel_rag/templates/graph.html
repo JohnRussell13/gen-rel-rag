@@ -1,0 +1,41 @@
+{% extends "_base.html" %}
+{% block title %}Graph{% endblock %}
+{% block head %}
+<script src="https://cdn.jsdelivr.net/npm/vis-network@9.1.9/standalone/umd/vis-network.min.js"></script>
+{% endblock %}
+{% block body %}
+<main>
+  <section class="panel graph" aria-label="Definition graph">
+    <div class="graph-head">
+      <h2>What needs what</h2>
+      <div class="legend"><span><span class="dot known"></span>known</span><span><span class="dot ready"></span>ready</span><span><span class="dot locked"></span>locked</span></div>
+      <span class="none">An arrow points from a definition to one that needs it. Click a definition to open it.</span>
+    </div>
+    <div id="net"></div>
+  </section>
+</main>
+<script>
+  const G = {{ graph | safe }}, OPEN = {{ term.id | tojson }};
+  const look = {
+    known:  {background: "#2F5BEA", border: "#2F5BEA"},
+    ready:  {background: "#FFFFFF", border: "#C2570C"},
+    locked: {background: "#D5D6D2", border: "#D5D6D2"},
+  };
+  const nodes = G.nodes.map((n) => ({
+    id: n.id, label: n.label, title: n.title, link: n.link, shape: "dot", size: n.id === OPEN ? 14 : 9,
+    color: {...look[n.status], highlight: look[n.status], hover: look[n.status]}, borderWidth: n.status === "ready" ? 3 : 1,
+    font: {face: "Public Sans", size: 13, color: n.status === "locked" ? "#6B7080" : "#1B1D21",
+           bold: n.id === OPEN}}));
+  const net = new vis.Network(document.getElementById("net"),
+    {nodes: new vis.DataSet(nodes), edges: new vis.DataSet(G.edges)},
+    {edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"},
+             smooth: false, width: 1},
+     physics: {solver: "forceAtlas2Based", forceAtlas2Based: {gravitationalConstant: -60, springLength: 90},
+               stabilization: {iterations: 400}},
+     interaction: {hover: true, tooltipDelay: 150}});
+  net.once("stabilizationIterationsDone", () => { net.setOptions({physics: false}); net.focus(OPEN, {scale: 1}); });
+  net.on("click", (e) => { if (e.nodes.length) location.href = "/learn/term/" + encodeURIComponent(nodes.find((n) => n.id === e.nodes[0]).link); });
+  net.on("hoverNode", () => (document.getElementById("net").style.cursor = "pointer"));
+  net.on("blurNode", () => (document.getElementById("net").style.cursor = "default"));
+</script>
+{% endblock %}

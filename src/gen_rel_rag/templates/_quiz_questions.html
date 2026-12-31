@@ -1,0 +1,15 @@
+{% for item in questions %}
+{% set i = loop.index0 %}
+<div class="q" id="q{{ i }}">
+  <div class="label">Question {{ i + 1 }} of {{ questions | length }}</div>
+  <p>{{ item.question }}</p>
+  <div class="options">
+    {% for o in item.options %}
+    <button type="button" hx-post="/learn/quiz/{{ term.term | urlencode }}/answer" hx-target="#q{{ i }}" hx-swap="outerHTML"
+            hx-vals='{"q": {{ i }}, "choice": {{ loop.index0 }}}'>{{ o }}</button>
+    {% endfor %}
+  </div>
+</div>
+{% else %}
+<p class="none">The model could not write valid questions for this definition. Reload to try again.</p>
+{% endfor %}

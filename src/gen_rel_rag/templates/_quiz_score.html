@@ -1,0 +1,6 @@
+<div class="score">
+  {% for r in results or [None] * n %}
+  <div><span>Question {{ loop.index }}</span><span class="{% if r %}ok{% elif r == false %}bad{% endif %}">{% if r %}correct{% elif r == false %}wrong{% else %}to do{% endif %}</span></div>
+  {% endfor %}
+  {% if passed %}<div class="passed">Passed: marked as known.</div>{% endif %}
+</div>
