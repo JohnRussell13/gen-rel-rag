@@ -6,14 +6,12 @@ authors = [{ name = "Aleksandar Grahovac" }]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.170.5",
-    "jinja2>=3.1.6",
     "langgraph>=1.3.6",
     "neo4j>=6.4.1",
     "numpy>=2.6.0",
     "ollama>=0.6.5",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.3.11",
-    "python-multipart>=0.0.37",
     "uvicorn>=0.58.0",
 ]
 
@@ -26,7 +24,6 @@ grr-chat = "gen_rel_rag.agent:main"
 grr-exp = "gen_rel_rag.experiments:main"
 grr-api = "gen_rel_rag.api:main"
 grr-graph = "gen_rel_rag.graph:main"
-grr-quiz-review = "gen_rel_rag.quiz_review:main"
 
 [build-system]
 requires = ["uv_build>=0.13.15,<0.14.0"]

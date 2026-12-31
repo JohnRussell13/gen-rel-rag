@@ -50,7 +50,6 @@ class State(TypedDict, total=False):
     attempts: int
     answer: str
     history: Annotated[list[dict], operator.add]  # [{q, a}], appended each turn
-    pin: str  # optional chunk id always given to the model first (the learn app's open definition)
 
 
 CONDENSE = """Rewrite the follow-up question so it can be understood without the chat
@@ -80,11 +79,6 @@ GRADE_SCHEMA = {
 }
 
 
-def pinned(pin: str | None, ids: list[str], k: int) -> list[str]:
-    """The pinned chunk first, then the search hits without it again, k in all."""
-    return ids if not pin else [pin, *[i for i in ids if i != pin]][:k]
-
-
 def same_results(prev: list[str], new: list[str]) -> bool:
     return len(set(prev) & set(new)) >= SAME_RESULTS * max(len(new), 1)
 
@@ -104,7 +98,7 @@ def build(conn, model: str = generate.MODEL, top_k: int = 5, checkpointer=None,
 
     def retrieve(s: State) -> State:
         ids = search.search(conn, s["query"], top_k, mode)
-        return {"chunk_ids": pinned(s.get("pin"), ids, top_k)}
+        return {"chunk_ids": ids}
 
     def grade(s: State) -> State:
         chunks = generate.fetch(conn, s["chunk_ids"])

@@ -6,8 +6,7 @@
 
 Model (Cypher notation):
 
-    (:Chunk {id, name, kind, title, chapter, order, defines})-[:DEFINES]->(:Term {name, chapter})
-        order: position in the notes; defines: its terms in the order they appear
+    (:Chunk {id, name, kind, title, chapter})-[:DEFINES]->(:Term {name, chapter})
     (:Chunk)-[:USES]->(:Term)
     (:Term)-[:USES]->(:Term)     derived: A uses B if the chunk defining A uses B
 
@@ -103,8 +102,7 @@ def graph_rows(chunks: list[dict]) -> dict[str, list[dict]]:
     term_uses = {(a, b) for c in chunks for a in c["defines"] for b in c["uses"]}
     return {
         "chunks": [{"id": c["id"], "name": names[c["id"]], "kind": c["kind"], "title": c["title"],
-                    "chapter": c["chapter"], "order": i, "defines": c["defines"]}
-                   for i, c in enumerate(chunks) if c["defines"] or c["uses"]],
+                    "chapter": c["chapter"]} for c in chunks if c["defines"] or c["uses"]],
         "terms": [{"name": k, "chapter": c["chapter"]} for k, c in defined_in.items()],
         "defines": [{"chunk": c["id"], "term": k} for c in chunks for k in c["defines"]],
         "uses": [{"chunk": c["id"], "term": k} for c in chunks for k in c["uses"]],
@@ -139,7 +137,7 @@ LOAD = [
     ("CREATE CONSTRAINT term_name IF NOT EXISTS FOR (t:Term) REQUIRE t.name IS UNIQUE", None),
     ("CREATE CONSTRAINT chunk_id IF NOT EXISTS FOR (c:Chunk) REQUIRE c.id IS UNIQUE", None),
     ("UNWIND $rows AS r CREATE (:Chunk {id: r.id, name: r.name, kind: r.kind, title: r.title, "
-     "chapter: r.chapter, order: r.order, defines: r.defines})", "chunks"),
+     "chapter: r.chapter})", "chunks"),
     ("UNWIND $rows AS r CREATE (:Term {name: r.name, chapter: r.chapter})", "terms"),
     ("UNWIND $rows AS r MATCH (c:Chunk {id: r.chunk}), (t:Term {name: r.term}) "
      "CREATE (c)-[:DEFINES]->(t)", "defines"),
