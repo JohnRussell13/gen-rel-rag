@@ -5,13 +5,26 @@
 {% endblock %}
 {% block body %}
 <main>
+  <section class="panel map pick" aria-label="What to show">
+    <h2>Show</h2>
+    <label class="all"><input type="checkbox" id="all" checked> All chapters</label>
+    {% for ch in tree %}
+    <details>
+      <summary><label><input type="checkbox" class="ch" checked> <span class="t">{% if ch.num %}{{ ch.num }} {% endif %}{{ ch.chapter }}</span></label><span class="n">{{ ch.size }}</span></summary>
+      {% for s in ch.sections %}
+      <label class="sec"><input type="checkbox" class="grp" value="{{ ch.chapter }}|{{ s.name or '' }}" checked> {{ s.name or "Chapter start" }}<span class="n">{{ s.defs | length }}</span></label>
+      {% endfor %}
+    </details>
+    {% endfor %}
+  </section>
   <section class="panel graph" aria-label="Definition graph">
     <div class="graph-head">
       <h2>What needs what</h2>
       <div class="legend"><span><span class="dot known"></span>known</span><span><span class="dot ready"></span>ready</span><span><span class="dot locked"></span>locked</span></div>
-      <span class="none">An arrow points from a definition to one that needs it. Click a definition to open it.</span>
+      <span class="none" id="count"></span>
     </div>
     <div id="net"></div>
+    <div class="none hint">An arrow points from a definition to one that needs it. Click a definition to open it.</div>
   </section>
 </main>
 <script>
@@ -21,21 +34,55 @@
     ready:  {background: "#FFFFFF", border: "#C2570C"},
     locked: {background: "#D5D6D2", border: "#D5D6D2"},
   };
-  const nodes = G.nodes.map((n) => ({
+  const node = (n) => ({
     id: n.id, label: n.label, title: n.title, link: n.link, shape: "dot", size: n.id === OPEN ? 14 : 9,
     color: {...look[n.status], highlight: look[n.status], hover: look[n.status]}, borderWidth: n.status === "ready" ? 3 : 1,
-    font: {face: "Public Sans", size: 13, color: n.status === "locked" ? "#6B7080" : "#1B1D21",
-           bold: n.id === OPEN}}));
-  const net = new vis.Network(document.getElementById("net"),
-    {nodes: new vis.DataSet(nodes), edges: new vis.DataSet(G.edges)},
-    {edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"},
-             smooth: false, width: 1},
-     physics: {solver: "forceAtlas2Based", forceAtlas2Based: {gravitationalConstant: -60, springLength: 90},
-               stabilization: {iterations: 400}},
-     interaction: {hover: true, tooltipDelay: 150}});
-  net.once("stabilizationIterationsDone", () => { net.setOptions({physics: false}); net.focus(OPEN, {scale: 1}); });
-  net.on("click", (e) => { if (e.nodes.length) location.href = "/learn/term/" + encodeURIComponent(nodes.find((n) => n.id === e.nodes[0]).link); });
-  net.on("hoverNode", () => (document.getElementById("net").style.cursor = "pointer"));
-  net.on("blurNode", () => (document.getElementById("net").style.cursor = "default"));
+    font: {face: "Public Sans", size: 13, color: n.status === "locked" ? "#6B7080" : "#1B1D21", bold: n.id === OPEN}});
+  const options = {
+    edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"}, smooth: false, width: 1},
+    physics: {solver: "forceAtlas2Based", forceAtlas2Based: {gravitationalConstant: -60, springLength: 90}, stabilization: {iterations: 400}},
+    interaction: {hover: true, tooltipDelay: 150}};
+  const byId = Object.fromEntries(G.nodes.map((n) => [n.id, n]));
+  const el = document.getElementById("net");
+  let net = null;
+
+  // draw only the ticked groups, and the arrows between what is shown
+  function draw() {
+    const on = new Set([...document.querySelectorAll(".grp:checked")].map((c) => c.value));
+    const nodes = G.nodes.filter((n) => on.has(n.group));
+    const shown = new Set(nodes.map((n) => n.id));
+    const edges = G.edges.filter((e) => shown.has(e.from) && shown.has(e.to));
+    document.getElementById("count").textContent = `${nodes.length} definitions, ${edges.length} arrows`;
+    if (net) net.destroy();
+    net = new vis.Network(el, {nodes: new vis.DataSet(nodes.map(node)), edges: new vis.DataSet(edges)}, {...options, physics: {...options.physics}});
+    net.once("stabilizationIterationsDone", () => {
+      net.setOptions({physics: false});
+      shown.has(OPEN) && nodes.length > 30 ? net.focus(OPEN, {scale: 1}) : net.fit();
+    });
+    net.on("click", (e) => { if (e.nodes.length) location.href = "/learn/term/" + encodeURIComponent(byId[e.nodes[0]].link); });
+    net.on("hoverNode", () => (el.style.cursor = "pointer"));
+    net.on("blurNode", () => (el.style.cursor = "default"));
+  }
+
+  // keep the chapter and "all" boxes in step with the section boxes
+  function sync() {
+    document.querySelectorAll(".pick details").forEach((d) => {
+      const g = [...d.querySelectorAll(".grp")], n = g.filter((c) => c.checked).length;
+      const ch = d.querySelector(".ch");
+      ch.checked = n === g.length; ch.indeterminate = n > 0 && n < g.length;
+    });
+    const g = [...document.querySelectorAll(".grp")], n = g.filter((c) => c.checked).length;
+    const all = document.getElementById("all");
+    all.checked = n === g.length; all.indeterminate = n > 0 && n < g.length;
+  }
+  document.querySelector(".pick").addEventListener("change", (e) => {
+    const t = e.target;
+    if (t.id === "all") document.querySelectorAll(".grp").forEach((c) => (c.checked = t.checked));
+    if (t.classList.contains("ch")) t.closest("details").querySelectorAll(".grp").forEach((c) => (c.checked = t.checked));
+    sync(); draw();
+  });
+  // a click on the checkbox inside a chapter row ticks it without opening/closing the row
+  document.querySelectorAll(".pick summary input").forEach((c) => c.addEventListener("click", (e) => e.stopPropagation()));
+  draw();
 </script>
 {% endblock %}
