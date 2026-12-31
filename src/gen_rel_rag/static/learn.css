@@ -57,3 +57,26 @@ main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px; align-item
 .katex { font-size: 1.05em; }
 .katex-display { margin: 12px 0; overflow-x: auto; overflow-y: hidden; }
 @media (max-width: 700px) { .cols { grid-template-columns: 1fr; } .map { position: static; max-height: none; max-width: none; } }
+
+/* step 2: progress */
+.spacer { flex: 1 1 200px; }
+.progress { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--muted); }
+.progress b { color: var(--ink); }
+.bar { width: 180px; height: 8px; border-radius: 4px; background: #E6E6E1; overflow: hidden; }
+.bar div { height: 100%; background: var(--accent); }
+.legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.legend > span { display: flex; align-items: center; gap: 6px; }
+.dot.known { background: var(--accent); }
+.dot.ready { background: #fff; border: 2px solid var(--ready); }
+.dot.locked { background: #D5D6D2; }
+.term:has(.dot.locked) { color: #6B7080; }
+.next { margin-top: 16px; border-top: 1px solid #ECECE7; padding-top: 12px; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.next .label { margin-bottom: 2px; }
+.next a { text-decoration: none; } .next a span { color: var(--faint); }
+.defines { margin-top: 6px; font-size: 14px; color: var(--muted); }
+.defines b { color: var(--ink); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 4px; }
+.actions button { font: inherit; font-size: 14px; padding: 11px 18px; border-radius: 10px; cursor: pointer; }
+.actions .primary { background: var(--ink); color: #fff; border: 0; font-weight: 600; }
+.actions .secondary { background: #fff; color: var(--ink); border: 1px solid #DADAD4; }
+.actions .state { font-size: 14px; color: var(--muted); }

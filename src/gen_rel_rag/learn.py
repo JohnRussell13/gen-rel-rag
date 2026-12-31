@@ -1,4 +1,4 @@
-"""The learning web app (step 1: knowledge map + term card, read-only).
+"""The learning web app: knowledge map, definition cards, progress.
 
     uv run grr-api                      # then http://localhost:8000/learn
 
@@ -6,17 +6,22 @@ Server-rendered HTML (Jinja2 templates) with htmx: clicking a term in the map
 swaps only the card. Math is rendered in the browser by KaTeX, with the notes'
 own macros (\\R, \\Vect, \\Cinf, ...) parsed from the LaTeX preamble.
 
-Data: the tree, prerequisites ("needs") and what a term unlocks come from the
-term graph in Neo4j; chunk text (definition, comment box, examples) from Postgres.
+Data: the tree, prerequisites ("needs") and what a definition unlocks come from
+the term graph in Neo4j; chunk text (definition, comment box, examples) from
+Postgres; which definitions you know from a small SQLite file (data/progress.db).
 """
 
 import json
+import os
 import re
+import sqlite3
+from contextlib import closing
 from functools import cache
 from pathlib import Path
+from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from . import db, graph
@@ -77,83 +82,154 @@ def body(text: str) -> list[dict]:
     return blocks
 
 
-# --- data ---
+# --- data: one entry ("definition") per definition box, not per term ---
+#
+# Terms defined together are learned together (subspace and product topology),
+# so the app's unit is the defining chunk. The graph keeps every term; here a
+# definition needs another if one of its terms uses one of the other's terms.
 
-TREE = """
-MATCH (ch:Chapter)
-OPTIONAL MATCH (ch)-[:HAS]->(s:Section)
-WITH ch, s ORDER BY s.order
-WITH ch, collect(s) AS sections ORDER BY ch.order
-RETURN ch.name AS chapter,
-       [(ch)-[:HAS]->(t:Term) | t.name] AS intro,
-       [s IN sections | {name: s.name, terms: [(s)-[:HAS]->(t:Term) | t.name]}] AS sections,
-       [(ch)-[:HAS*1..2]->(:Term)<-[:DEFINES]-(c:Chunk) | c.id][0] AS some_chunk
-"""
-
-TERM = """
-MATCH (t:Term {name: $name})
-OPTIONAL MATCH (t)<-[:DEFINES]-(d:Chunk)
-OPTIONAL MATCH (p)-[:HAS]->(t)
+DEFINITIONS = """
+MATCH (c:Chunk) WHERE size(c.defines) > 0
+MATCH (t:Term {name: c.defines[0]})<-[:HAS]-(p)
 OPTIONAL MATCH (ch:Chapter)-[:HAS*1..2]->(t)
-RETURN t.name AS name, d.id AS def_id, d.kind AS def_kind,
-       CASE WHEN p:Section THEN p.name END AS section, ch.name AS chapter,
-       [(t)-[:USES]->(n:Term) | n.name] AS needs,
-       [(t)<-[:USES]-(u:Term) | u.name] AS unlocks
+RETURN c.id AS id, c.order AS order, c.kind AS kind, c.defines AS terms,
+       ch.name AS chapter, ch.order AS chapter_order,
+       CASE WHEN p:Section THEN p.name END AS section, CASE WHEN p:Section THEN p.order END AS section_order,
+       [(c)-[:DEFINES]->(:Term)-[:USES]->(u:Term) | u.name] AS uses
+ORDER BY c.order
 """
 
 
-def tree() -> list[dict]:
-    rows = [dict(r) for r in graph.shared_driver().execute_query(TREE).records]
+def entry_name(terms: list[str]) -> str:
+    """The entry's caption: its terms joined ("Subspace topology and product topology"),
+    or the first term +N for 4 or more."""
+    if len(terms) >= 4:
+        text = f"{terms[0]} +{len(terms) - 1}"
+    elif len(terms) == 1:
+        text = terms[0]
+    else:
+        text = ", ".join(terms[:-1]) + " and " + terms[-1]
+    return text[:1].upper() + text[1:]
+
+
+@cache
+def definitions() -> dict:
+    """All definitions, with needs/unlocks between them. Cached: the graph changes
+    only on grr-graph load (restart grr-api after one)."""
+    rows = [dict(r) for r in graph.shared_driver().execute_query(DEFINITIONS).records]
+    by_term = {t: r["id"] for r in rows for t in r["terms"]}
+    defs = {r["id"]: r for r in rows}
     for r in rows:
-        r["num"] = chapter_number(r.pop("some_chunk") or "")
-        r["intro"].sort(key=str.lower)
-        for s in r["sections"]:
-            s["terms"].sort(key=str.lower)
-        r["size"] = len(r["intro"]) + sum(len(s["terms"]) for s in r["sections"])
-    return rows
+        r["name"] = entry_name(r["terms"])
+        r["num"] = chapter_number(r["id"])
+        r["needs"] = sorted({by_term[u] for u in r.pop("uses") if u in by_term} - {r["id"]},
+                            key=lambda i: defs[i]["order"])
+        r["unlocks"] = []
+    for r in rows:
+        for n in r["needs"]:
+            defs[n]["unlocks"].append(r["id"])
+    return {"defs": defs, "by_term": by_term}
 
 
-def term_card(conn, name: str) -> dict:
-    recs = graph.shared_driver().execute_query(TERM, {"name": name}).records
-    if not recs:
-        raise HTTPException(404, f"no term {name!r}")
-    t = dict(recs[0])
-    t["needs"].sort(key=str.lower)
-    t["unlocks"].sort(key=str.lower)
-    t["num"] = chapter_number(t["def_id"] or "")
-    definition = conn.execute("SELECT text, labels, title FROM chunks WHERE id = %s",
-                              (t["def_id"],)).fetchone()
-    labels = definition[1] if definition else []
-    t["definition"] = body(definition[0]) if definition else []
-    t["def_title"] = (definition[2] if definition else None) or (t["def_kind"] or "").capitalize()
-    # comment boxes and examples point at the definition's labels (\ref in the notes)
+def statuses(defs: dict, known: set[str]) -> dict[str, str]:
+    """known; ready = everything it needs is known; locked otherwise."""
+    return {i: "known" if i in known else "ready" if all(n in known for n in d["needs"]) else "locked"
+            for i, d in defs.items()}
+
+
+def tree(defs: dict, status: dict[str, str]) -> list[dict]:
+    """chapter > section > definitions, in reading order."""
+    chapters: dict[str, dict] = {}
+    for d in sorted(defs.values(), key=lambda d: d["order"]):
+        ch = chapters.setdefault(d["chapter"], {"chapter": d["chapter"], "num": d["num"],
+                                                "order": d["chapter_order"], "groups": {}, "known": 0, "size": 0})
+        ch["groups"].setdefault((d["section_order"] or 0, d["section"]), []).append(
+            {"id": d["id"], "name": d["name"], "link": d["terms"][0], "status": status[d["id"]]})
+        ch["size"] += 1
+        ch["known"] += status[d["id"]] == "known"
+    out = []
+    for ch in sorted(chapters.values(), key=lambda c: c["order"] or 0):
+        ch["sections"] = [{"name": se, "defs": ds} for (_, se), ds in sorted(ch.pop("groups").items(),
+                                                                              key=lambda kv: kv[0][0])]
+        out.append(ch)
+    return out
+
+
+def card(conn, d: dict, defs: dict, status: dict[str, str], term: str) -> dict:
+    text, labels, title = conn.execute("SELECT text, labels, title FROM chunks WHERE id = %s",
+                                       (d["id"],)).fetchone()
     linked = conn.execute(
         "SELECT id, kind, title, text FROM chunks WHERE refs && %s AND kind IN ('intuition', 'exm') "
         "ORDER BY kind, id", (labels,)).fetchall()
-    t["intuition"] = [body(r[3]) for r in linked if r[1] == "intuition"][:1]
-    t["examples"] = [{"id": r[0], "title": (r[2] or "Example").removeprefix("Concept: ")}
-                     for r in linked if r[1] == "exm"][:6]
-    return t
+    tag = lambda i: {"name": defs[i]["name"], "link": defs[i]["terms"][0], "status": status[i]}  # noqa: E731
+    return {**d, "term": term, "status": status[d["id"]],
+            "kind_title": title if title and title != "Aside" else d["kind"].capitalize(),
+            "definition": body(text),
+            "intuition": [body(r[3]) for r in linked if r[1] == "intuition"][:1],
+            "examples": [{"id": r[0], "title": (r[2] or "Example").removeprefix("Concept: ")}
+                         for r in linked if r[1] == "exm"][:6],
+            "needs_tags": [tag(i) for i in d["needs"]], "unlocks_tags": [tag(i) for i in d["unlocks"]]}
+
+
+# --- progress: which definitions you know (data/progress.db, private) ---
+
+PROGRESS = Path(os.environ.get("GRR_PROGRESS", "data/progress.db"))
+
+
+def _progress():
+    PROGRESS.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(PROGRESS)
+    con.execute("CREATE TABLE IF NOT EXISTS known (def_id TEXT PRIMARY KEY, at TEXT NOT NULL)")
+    return con
+
+
+def known() -> set[str]:
+    with closing(_progress()) as con:
+        return {r[0] for r in con.execute("SELECT def_id FROM known")}
+
+
+def set_known(def_id: str, value: bool) -> None:
+    with closing(_progress()) as con, con:
+        if value:
+            con.execute("INSERT OR IGNORE INTO known VALUES (?, datetime('now'))", (def_id,))
+        else:
+            con.execute("DELETE FROM known WHERE def_id = ?", (def_id,))
 
 
 # --- pages ---
 
 
-def _first_term(rows: list[dict]) -> str:
-    for r in rows:
-        for name in r["intro"] + [n for s in r["sections"] for n in s["terms"]]:
-            return name
-    raise HTTPException(503, "the term graph is empty: run grr-graph load")
+def _resolve(name: str | None, data: dict) -> tuple[dict, str]:
+    defs, by_term = data["defs"], data["by_term"]
+    if name is None:
+        first = min(defs.values(), key=lambda d: d["order"])
+        return first, first["terms"][0]
+    if name not in by_term:
+        raise HTTPException(404, f"no term {name!r}")
+    return defs[by_term[name]], name
 
 
 @router.get("/learn", response_class=HTMLResponse)
 @router.get("/learn/term/{name}", response_class=HTMLResponse)
 def learn(request: Request, name: str | None = None) -> HTMLResponse:
-    rows = tree()
-    name = name or _first_term(rows)
+    data = definitions()
+    defs = data["defs"]
+    d, term = _resolve(name, data)
+    status = statuses(defs, known() & defs.keys())
     with db.connect() as conn:
-        card = term_card(conn, name)
-    ctx = {"term": card, "tree": rows, "macros": json.dumps(macros())}
+        c = card(conn, d, defs, status, term)
+    ready = sorted((x for x in defs.values() if status[x["id"]] == "ready"), key=lambda x: x["order"])
+    n_known = sum(s == "known" for s in status.values())
+    ctx = {"term": c, "tree": tree(defs, status), "macros": json.dumps(macros()),
+           "progress": {"known": n_known, "total": len(defs), "pct": round(100 * n_known / len(defs))},
+           "next": [{"name": x["name"], "link": x["terms"][0], "chapter": x["chapter"]} for x in ready[:5]]}
     if request.headers.get("HX-Request") and request.headers.get("HX-Target") == "card":
         return templates.TemplateResponse(request, "_card.html", ctx)
     return templates.TemplateResponse(request, "learn.html", ctx)
+
+
+@router.post("/learn/known/{name}")
+def mark(name: str, value: bool = Form(...)) -> RedirectResponse:
+    d, term = _resolve(name, definitions())
+    set_known(d["id"], value)
+    return RedirectResponse(f"/learn/term/{quote(term)}", status_code=303)
