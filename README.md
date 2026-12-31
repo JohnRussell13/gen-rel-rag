@@ -137,6 +137,8 @@ uv run grr-chat                                        # multi-turn agent
 uv run grr-api                                         # http://localhost:8000/docs
 ```
 
+The databases keep running in Docker until stopped (their data stays): `docker compose stop`.
+
 Traces and experiments (Phoenix UI at http://localhost:6006):
 
 ```bash
