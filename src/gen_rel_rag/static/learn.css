@@ -157,3 +157,9 @@ main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px; align-item
 .seg label + label { border-left: 1px solid #DADAD4; }
 .seg input { position: absolute; opacity: 0; pointer-events: none; }
 .seg label:has(input:checked) { background: var(--ink); color: #fff; }
+.flag { margin-top: 12px; font-size: 13px; }
+.flag summary { cursor: pointer; color: var(--faint); list-style: none; }
+.flag summary::-webkit-details-marker { display: none; }
+.flag form { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; align-items: flex-start; }
+.flag textarea { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid #DADAD4; border-radius: 8px; }
+.flagged { margin-top: 12px; font-size: 13px; color: var(--muted); }
