@@ -6,6 +6,7 @@ authors = [{ name = "Aleksandar Grahovac" }]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.170.5",
+    "jinja2>=3.1.6",
     "langgraph>=1.3.6",
     "neo4j>=6.4.1",
     "numpy>=2.6.0",

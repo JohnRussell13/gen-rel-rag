@@ -1,0 +1,52 @@
+<div>
+  <div class="crumb">{% if term.num %}Chapter {{ term.num }} {% endif %}{{ term.chapter }}{% if term.section %} › {{ term.section }}{% endif %}</div>
+  <h1 data-term="{{ term.name }}">{{ term.name[:1] | upper }}{{ term.name[1:] }}</h1>
+</div>
+
+{% macro blocks(bs) %}
+  {% for b in bs %}
+    {% if b.type == "list" %}<ul>{% for it in b["items"] %}<li>{{ it }}</li>{% endfor %}</ul>
+    {% else %}<p>{{ b.text }}</p>{% endif %}
+  {% endfor %}
+{% endmacro %}
+
+<div class="box">
+  <div class="label">{{ term.def_title }}</div>
+  {{ blocks(term.definition) }}
+  <div class="src mono">{{ term.def_id }}</div>
+</div>
+
+{% if term.intuition %}
+<div class="box tint">
+  <div class="label">Intuition</div>
+  {{ blocks(term.intuition[0]) }}
+</div>
+{% endif %}
+
+<div class="cols">
+  <div>
+    <div class="label">Needs</div>
+    <div class="tags">
+      {% for n in term.needs %}
+      <a class="tag need" href="/learn/term/{{ n | urlencode }}" hx-get="/learn/term/{{ n | urlencode }}" hx-target="#card" hx-push-url="true"><span class="dot"></span>{{ n }}</a>
+      {% else %}<span class="none">Nothing: a starting point.</span>{% endfor %}
+    </div>
+  </div>
+  <div>
+    <div class="label">Unlocks</div>
+    <div class="tags">
+      {% for u in term.unlocks %}
+      <a class="tag unlock" href="/learn/term/{{ u | urlencode }}" hx-get="/learn/term/{{ u | urlencode }}" hx-target="#card" hx-push-url="true">{{ u }}</a>
+      {% else %}<span class="none">No later term builds on it.</span>{% endfor %}
+    </div>
+  </div>
+</div>
+
+{% if term.examples %}
+<div>
+  <div class="label">Examples in the notes</div>
+  <div class="examples">
+    {% for e in term.examples %}<span>{{ e.title }}</span>{% endfor %}
+  </div>
+</div>
+{% endif %}
