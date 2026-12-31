@@ -24,7 +24,7 @@
       <span class="none" id="count"></span>
     </div>
     <div id="net"></div>
-    <div class="none hint">An arrow points from a definition to one that needs it. Click a definition to open it.</div>
+    <div class="none hint">Left to right: a definition comes after everything it needs. Click a definition to open it.</div>
   </section>
 </main>
 <script>
@@ -38,10 +38,23 @@
     id: n.id, label: n.label, title: n.title, link: n.link, shape: "dot", size: n.id === OPEN ? 14 : 9,
     color: {...look[n.status], highlight: look[n.status], hover: look[n.status]}, borderWidth: n.status === "ready" ? 3 : 1,
     font: {face: "Public Sans", size: 13, color: n.status === "locked" ? "#6B7080" : "#1B1D21", bold: n.id === OPEN}});
+  // left to right: the needs graph has no cycles (every arrow points back in the notes)
   const options = {
-    edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"}, smooth: false, width: 1},
-    physics: {solver: "forceAtlas2Based", forceAtlas2Based: {gravitationalConstant: -60, springLength: 90}, stabilization: {iterations: 400}},
+    edges: {arrows: {to: {enabled: true, scaleFactor: 0.4}}, color: {color: "#C4C6C0", highlight: "#2F5BEA"},
+            smooth: {type: "cubicBezier", forceDirection: "horizontal", roundness: 0.5}, width: 1},
+    nodes: {widthConstraint: {maximum: 170}},
+    layout: {hierarchical: {direction: "LR", levelSeparation: 230, nodeSpacing: 70, treeSpacing: 80,
+                            blockShifting: true, edgeMinimization: true, parentCentralization: true}},
+    physics: false,
     interaction: {hover: true, tooltipDelay: 150}};
+
+  // column = length of the longest chain of shown prerequisites (nodes come in reading order)
+  function levels(nodes, edges) {
+    const needs = {}, level = {};
+    edges.forEach((e) => (needs[e.to] ||= []).push(e.from));
+    nodes.forEach((n) => (level[n.id] = Math.max(-1, ...(needs[n.id] || []).map((m) => level[m])) + 1));
+    return level;
+  }
   const byId = Object.fromEntries(G.nodes.map((n) => [n.id, n]));
   const el = document.getElementById("net");
   let net = null;
@@ -53,12 +66,11 @@
     const shown = new Set(nodes.map((n) => n.id));
     const edges = G.edges.filter((e) => shown.has(e.from) && shown.has(e.to));
     document.getElementById("count").textContent = `${nodes.length} definitions, ${edges.length} arrows`;
+    const level = levels(nodes, edges);
     if (net) net.destroy();
-    net = new vis.Network(el, {nodes: new vis.DataSet(nodes.map(node)), edges: new vis.DataSet(edges)}, {...options, physics: {...options.physics}});
-    net.once("stabilizationIterationsDone", () => {
-      net.setOptions({physics: false});
-      shown.has(OPEN) && nodes.length > 30 ? net.focus(OPEN, {scale: 1}) : net.fit();
-    });
+    net = new vis.Network(el, {nodes: new vis.DataSet(nodes.map((n) => ({...node(n), level: level[n.id]}))),
+                               edges: new vis.DataSet(edges)}, options);
+    net.once("afterDrawing", () => (shown.has(OPEN) && nodes.length > 30 ? net.focus(OPEN, {scale: 0.9}) : net.fit()));
     net.on("click", (e) => { if (e.nodes.length) location.href = "/learn/term/" + encodeURIComponent(byId[e.nodes[0]].link); });
     net.on("hoverNode", () => (el.style.cursor = "pointer"));
     net.on("blurNode", () => (el.style.cursor = "default"));

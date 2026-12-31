@@ -1,53 +1,107 @@
-"""Quiz questions for the learning app: multiple choice, written by the local model.
+"""Quiz questions for the learning app, written and graded by the local model.
 
-For one definition chunk the model writes QUESTIONS questions, each with 4 options
-and exactly one right answer, plus a one-sentence reason (JSON, schema-constrained).
-Questions are cached in data/quiz.json by the chunk's content hash, so each
-definition costs one LLM call ever (until its text changes).
+A quiz on one definition chunk is a set of QUESTIONS questions:
 
-The model tends to put the right answer first, so the options are shuffled, with a
-seed from the chunk id: the same definition always shows the same order.
+    choice  multiple choice: 4 options, one right, a one-sentence reason (graded exactly)
+    open    free text: the student writes an answer; the model grades it against the
+            definition and a reference answer: correct / partly / wrong, with feedback
+
+Sets are cached in data/quiz.json per chunk (keyed by its content hash). "New
+questions" writes another set, told not to repeat the earlier ones; the quiz shows
+the newest set.
+
+Multiple-choice options are shuffled (the model tends to put the right one first),
+with a fixed seed, so a set always shows the same order.
 """
 
 import hashlib
 import json
 import random
 import re
+import threading
 from pathlib import Path
 
 from . import generate
 
 CACHE = Path("data/quiz.json")
-QUESTIONS = 3
+CHOICE, OPEN = 1, 2
+QUESTIONS = CHOICE + OPEN
 PASS = 2  # correct answers (of QUESTIONS) that mark the definition known
+_lock = threading.Lock()  # grr-api serves requests in threads: one read-modify-write of the cache at a time
 
 PROMPT = f"""You write quiz questions for a student learning from lecture notes on general
-relativity and differential geometry. From the definition below, write {QUESTIONS}
-multiple-choice questions that test whether the student understood it (what it says,
-what it needs, what follows from it), not trivia about wording.
+relativity and differential geometry. From the definition below write:
 
-Each question has exactly 4 options and exactly one correct option; the 3 wrong options
-must be plausible mistakes a student could make. Give "answer" as the index (0-3) of the
-correct option and "explain" as one sentence saying why it is correct.
+- {CHOICE} multiple-choice question: exactly 4 options, exactly one correct; the wrong ones
+  are plausible mistakes. "answer" is the index (0-3) of the correct option, "explain" one
+  sentence saying why it is correct.
+- {OPEN} open questions the student answers in a sentence or two, with a short model answer.
+
+Test understanding, not recall of the wording: ask for an example or a non-example, what
+fails if a condition is dropped, why the definition needs some ingredient, or what follows
+from it. Do not ask the student to pick or restate the definition itself.
+Put the options only in "options", never in the question text.
 Keep LaTeX math in $...$, as in the definition."""
 
 SCHEMA = {
     "type": "object",
-    "properties": {"questions": {"type": "array", "items": {
-        "type": "object",
-        "properties": {"question": {"type": "string"},
-                       "options": {"type": "array", "items": {"type": "string"}},
-                       "answer": {"type": "integer"},
-                       "explain": {"type": "string"}},
-        "required": ["question", "options", "answer", "explain"]}}},
-    "required": ["questions"],
+    "properties": {
+        "choice": {"type": "array", "minItems": CHOICE, "maxItems": CHOICE, "items": {
+            "type": "object",
+            "properties": {"question": {"type": "string"},
+                           "options": {"type": "array", "minItems": 4, "maxItems": 4,
+                                       "items": {"type": "string"}},
+                           "answer": {"type": "integer"}, "explain": {"type": "string"}},
+            "required": ["question", "options", "answer", "explain"]}},
+        "open": {"type": "array", "minItems": OPEN, "maxItems": OPEN, "items": {
+            "type": "object",
+            "properties": {"question": {"type": "string"}, "answer": {"type": "string"}},
+            "required": ["question", "answer"]}},
+    },
+    "required": ["choice", "open"],
+}
+
+GRADE = """You grade a student's answer to a quiz question about lecture notes on general
+relativity and differential geometry. Judge it against the definition and the model answer.
+The student may use other words or a different correct example; judge the mathematics.
+
+verdict: "correct" (right and complete enough), "partly" (on the right track, but something
+important is missing or wrong) or "wrong". feedback: one or two sentences to the student
+saying what is right and what is missing. Keep LaTeX math in $...$."""
+
+GRADE_SCHEMA = {
+    "type": "object",
+    "properties": {"verdict": {"type": "string", "enum": ["correct", "partly", "wrong"]},
+                   "feedback": {"type": "string"}},
+    "required": ["verdict", "feedback"],
 }
 
 
-def valid(q: dict) -> bool:
-    opts = q.get("options", [])
-    return (bool(str(q.get("question", "")).strip()) and len(opts) == 4
-            and len({o.strip() for o in opts}) == 4 and q.get("answer") in range(4))
+# LaTeX commands starting with "n": after a backslash these are math, not a JSON newline
+N_COMMANDS = r"(?:abla|eq|e\b|u\b|otin|ot\b|i\b|orm|onumber|leq|geq|mid|subset|exists|ewline)"
+
+
+def parse(raw: str) -> dict:
+    """json.loads, keeping LaTeX: the model writes \\textbf with one backslash, which JSON
+    would read as a tab + "extbf" (\\beta, \\frac likewise). A lone backslash before a
+    letter is doubled first, except \\n (a newline) unless a LaTeX "n" command follows."""
+    pattern = rf"(?<!\\)\\(?=[A-Za-mo-z]|n{N_COMMANDS})(?!u[0-9a-fA-F]{{4}})"
+    return json.loads(re.sub(pattern, r"\\\\", raw))
+
+
+def _clean(text: str) -> bool:
+    """A question with no options listed in its text ("1. ...", "A) ...")."""
+    return bool(text.strip()) and not re.search(r"(^|\n)\s*(\d|[A-D])[.)]\s", text)
+
+
+def valid_choice(q: dict) -> bool:
+    opts = [str(o).strip() for o in q.get("options", [])]
+    return (_clean(str(q.get("question", ""))) and len(opts) == 4 and all(opts)
+            and len(set(opts)) == 4 and q.get("answer") in range(4))
+
+
+def valid_open(q: dict) -> bool:
+    return _clean(str(q.get("question", ""))) and bool(str(q.get("answer", "")).strip())
 
 
 def shuffled(q: dict, seed: str) -> dict:
@@ -56,31 +110,57 @@ def shuffled(q: dict, seed: str) -> dict:
     return {**q, "options": [q["options"][i] for i in order], "answer": order.index(q["answer"])}
 
 
-def parse(raw: str) -> dict:
-    """json.loads, keeping LaTeX: the model writes \\textbf with one backslash, which JSON
-    would read as a tab + "extbf" (\\b, \\n, \\f likewise). A lone backslash before a
-    letter is doubled first (\\uXXXX escapes are left alone)."""
-    return json.loads(re.sub(r"(?<!\\)\\(?=[A-Za-z])(?!u[0-9a-fA-F]{4})", r"\\\\", raw))
-
-
-def write(def_id: str, text: str) -> list[dict]:
-    """Ask the model (up to 2 tries) for QUESTIONS valid questions."""
-    good: list[dict] = []
-    for _ in range(2):
+def write(def_id: str, text: str, avoid: list[str] = (), tries: int = 3) -> list[dict]:
+    """One new set: CHOICE multiple-choice then OPEN open questions."""
+    note = ("\n\nAlready asked (write different questions):\n" + "\n".join(f"- {a}" for a in avoid)
+            if avoid else "")
+    choice: list[dict] = []
+    open_: list[dict] = []
+    for _ in range(tries):
         out = parse(generate.llm([{"role": "system", "content": PROMPT},
-                                   {"role": "user", "content": text}], format=SCHEMA))
-        good = [q for q in out.get("questions", []) if valid(q)][:QUESTIONS]
-        if len(good) == QUESTIONS:
+                                  {"role": "user", "content": text + note}], format=SCHEMA))
+        choice = (choice + [q for q in out.get("choice", []) if valid_choice(q)])[:CHOICE]
+        open_ = (open_ + [q for q in out.get("open", []) if valid_open(q)])[:OPEN]
+        if len(choice) == CHOICE and len(open_) == OPEN:
             break
-    return [shuffled(q, f"{def_id}#{i}") for i, q in enumerate(good)]
+    n = len(avoid)
+    return ([{**shuffled(q, f"{def_id}#{n}#{i}"), "type": "choice"} for i, q in enumerate(choice)]
+            + [{"type": "open", "question": q["question"], "answer": q["answer"]} for q in open_])
 
 
-def questions(def_id: str, text: str, path: Path | None = None) -> list[dict]:
+def questions(def_id: str, text: str, new: bool = False, path: Path | None = None) -> tuple[int, list[dict]]:
+    """(set number, questions) of the newest set, writing one if there is none (or new).
+    A newest set that came out empty (the model failed) is replaced, not kept."""
     path = path or CACHE
-    cache = json.loads(path.read_text()) if path.exists() else {}
-    h = hashlib.sha256(text.encode()).hexdigest()[:12]
-    if cache.get(def_id, {}).get("hash") != h:
-        cache[def_id] = {"hash": h, "questions": write(def_id, text)}
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(cache, indent=1, ensure_ascii=False))
-    return cache[def_id]["questions"]
+    with _lock:
+        cache = json.loads(path.read_text()) if path.exists() else {}
+        h = hashlib.sha256(text.encode()).hexdigest()[:12]
+        entry = cache.get(def_id, {})
+        if entry.get("hash") != h or "sets" not in entry:
+            entry = cache[def_id] = {"hash": h, "sets": []}
+        if entry["sets"] and not entry["sets"][-1]:
+            entry["sets"].pop()
+        if new or not entry["sets"]:
+            asked = [q["question"] for s in entry["sets"] for q in s]
+            entry["sets"].append(write(def_id, text, asked))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(cache, indent=1, ensure_ascii=False))
+        return len(entry["sets"]) - 1, entry["sets"][-1]
+
+
+def get_set(def_id: str, n: int, path: Path | None = None) -> list[dict]:
+    cache = json.loads((path or CACHE).read_text())
+    return cache[def_id]["sets"][n]
+
+
+def grade(definition: str, q: dict, answer: str) -> dict:
+    """{"verdict": correct | partly | wrong, "feedback": ...} for a free-text answer."""
+    if not answer.strip():
+        return {"verdict": "wrong", "feedback": "No answer given."}
+    out = parse(generate.llm([
+        {"role": "system", "content": GRADE},
+        {"role": "user", "content": f"Definition:\n{definition}\n\nQuestion: {q['question']}\n\n"
+                                    f"Model answer: {q['answer']}\n\nStudent answer: {answer}"}],
+        format=GRADE_SCHEMA))
+    verdict = out.get("verdict") if out.get("verdict") in ("correct", "partly", "wrong") else "wrong"
+    return {"verdict": verdict, "feedback": str(out.get("feedback", "")).strip()}

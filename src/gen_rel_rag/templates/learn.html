@@ -2,7 +2,6 @@
 {% block head %}
 <script>
   document.addEventListener("htmx:afterSwap", (e) => {
-    renderMath(e.detail.target);
     if (e.detail.target.id === "log") { e.detail.target.scrollTop = e.detail.target.scrollHeight; return; }
     // a new card: highlight it in the map, and start a fresh chat about it
     const h1 = e.detail.target.querySelector("h1");

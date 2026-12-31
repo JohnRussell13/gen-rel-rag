@@ -1,14 +1,19 @@
 <div class="q" id="q{{ i }}">
-  <div class="label">Question {{ i + 1 }} of {{ n }}</div>
+  <div class="label">Question {{ i + 1 }} of {{ n }}{% if item.type == "open" %} · in your own words{% endif %}</div>
   <p>{{ item.question }}</p>
+  {% if item.type == "choice" %}
   <div class="options">
     {% for o in item.options %}
     <button type="button" disabled class="{% if loop.index0 == item.answer %}right{% elif loop.index0 == choice %}wrong{% endif %}">{{ o }}</button>
     {% endfor %}
   </div>
-  <div class="feedback {% if choice == item.answer %}ok{% else %}bad{% endif %}">
-    <b>{% if choice == item.answer %}Correct.{% else %}Not quite.{% endif %}</b> {{ item.explain }}
+  {% else %}
+  <div class="yours">{{ text }}</div>
+  {% endif %}
+  <div class="feedback {{ verdict }}">
+    <b>{% if verdict == "correct" %}Correct.{% elif verdict == "partly" %}Partly right.{% else %}Not quite.{% endif %}</b> {{ feedback }}
+    {% if item.type == "open" %}<div class="model">Model answer: {{ item.answer }}</div>{% endif %}
   </div>
 </div>
 <div id="score" hx-swap-oob="true">{% include "_quiz_score.html" %}</div>
-{% if done and not passed %}<div id="retry" hx-swap-oob="true" class="none">Fewer than {{ pass }} right. <a href="/learn/quiz/{{ term.term | urlencode }}">Try again</a> (same questions).</div>{% endif %}
+{% if done and not passed %}<div id="retry" hx-swap-oob="true" class="none">Fewer than {{ pass }} correct. <a href="/learn/quiz/{{ term.term | urlencode }}">Try again</a> or get new questions.</div>{% endif %}

@@ -187,8 +187,6 @@ def _progress():
     PROGRESS.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(PROGRESS)
     con.execute("CREATE TABLE IF NOT EXISTS known (def_id TEXT PRIMARY KEY, at TEXT NOT NULL)")
-    con.execute("CREATE TABLE IF NOT EXISTS answers (attempt TEXT, def_id TEXT, q INTEGER, correct INTEGER,"
-                " at TEXT NOT NULL, PRIMARY KEY (attempt, q))")
     return con
 
 
@@ -205,14 +203,16 @@ def set_known(def_id: str, value: bool) -> None:
             con.execute("DELETE FROM known WHERE def_id = ?", (def_id,))
 
 
-def record_answer(attempt: str, def_id: str, q: int, correct: bool) -> list[bool | None]:
-    """Store one answer (the first per question counts) and return the attempt's
-    results so far, one entry per question (None = not answered yet)."""
+def record_answer(attempt: str, def_id: str, q: int, verdict: str, n: int) -> list[str | None]:
+    """Store one answer's verdict (correct / partly / wrong; the first per question
+    counts) and return the attempt's verdicts so far, one per question (None = to do)."""
     with closing(_progress()) as con, con:
-        con.execute("INSERT OR IGNORE INTO answers VALUES (?, ?, ?, ?, datetime('now'))",
-                    (attempt, def_id, q, int(correct)))
-        rows = dict(con.execute("SELECT q, correct FROM answers WHERE attempt = ?", (attempt,)).fetchall())
-    return [None if i not in rows else bool(rows[i]) for i in range(quiz.QUESTIONS)]
+        con.execute("CREATE TABLE IF NOT EXISTS quiz_answers (attempt TEXT, def_id TEXT, q INTEGER,"
+                    " verdict TEXT, at TEXT NOT NULL, PRIMARY KEY (attempt, q))")
+        con.execute("INSERT OR IGNORE INTO quiz_answers VALUES (?, ?, ?, ?, datetime('now'))",
+                    (attempt, def_id, q, verdict))
+        rows = dict(con.execute("SELECT q, verdict FROM quiz_answers WHERE attempt = ?", (attempt,)).fetchall())
+    return [rows.get(i) for i in range(n)]
 
 
 # --- pages ---
@@ -292,16 +292,15 @@ def ask(request: Request, name: str, question: str = Form(..., min_length=1),
 # --- quiz ---
 
 
-def _quiz_questions(d: dict) -> list[dict]:
+def _text(d: dict) -> str:
     with db.connect() as conn:
-        text = conn.execute("SELECT text FROM chunks WHERE id = %s", (d["id"],)).fetchone()[0]
-    return quiz.questions(d["id"], text)
+        return conn.execute("SELECT text FROM chunks WHERE id = %s", (d["id"],)).fetchone()[0]
 
 
 @router.get("/learn/quiz/{name}", response_class=HTMLResponse)
 def quiz_page(request: Request, name: str) -> HTMLResponse:
     """The page; the questions load after it (hx-trigger=load), since writing them
-    the first time takes the model a while."""
+    takes the model a while."""
     data = definitions()
     defs = data["defs"]
     d, term = _resolve(name, data)
@@ -310,30 +309,40 @@ def quiz_page(request: Request, name: str) -> HTMLResponse:
         c = card(conn, d, defs, status, term)
     return templates.TemplateResponse(request, "quiz.html", {
         "term": c, **_page(), "view": "quiz", "progress": _progress_bar(status),
-        "attempt": str(uuid.uuid4()), "n": quiz.QUESTIONS, "pass": quiz.PASS})
+        "n": quiz.QUESTIONS, "pass": quiz.PASS})
 
 
 @router.get("/learn/quiz/{name}/questions", response_class=HTMLResponse)
-def quiz_questions(request: Request, name: str) -> HTMLResponse:
+def quiz_questions(request: Request, name: str, new: bool = False) -> HTMLResponse:
+    """The newest question set (new=true writes another); each load is a new attempt."""
     d, term = _resolve(name, definitions())
+    n, qs = quiz.questions(d["id"], _text(d), new=new)
     return templates.TemplateResponse(request, "_quiz_questions.html", {
-        "questions": _quiz_questions(d), "term": {"term": term}})
+        "questions": qs, "set": n, "attempt": str(uuid.uuid4()), "term": {"term": term},
+        "n": len(qs), "pass": quiz.PASS, "results": [None] * len(qs)})
 
 
 @router.post("/learn/quiz/{name}/answer", response_class=HTMLResponse)
-def quiz_answer(request: Request, name: str, attempt: str = Form(...), q: int = Form(...),
-                choice: int = Form(...)) -> HTMLResponse:
+def quiz_answer(request: Request, name: str, attempt: str = Form(...), set: int = Form(...),
+                q: int = Form(...), choice: int | None = Form(None), text: str = Form("")) -> HTMLResponse:
     d, term = _resolve(name, definitions())
-    qs = _quiz_questions(d)
-    if not 0 <= q < len(qs):
+    try:
+        qs = quiz.get_set(d["id"], set)
+        item = qs[q]
+    except (FileNotFoundError, KeyError, IndexError):
         raise HTTPException(422, "no such question")
-    results = record_answer(attempt, d["id"], q, choice == qs[q]["answer"])
-    passed = sum(r is True for r in results) >= quiz.PASS
+    if item["type"] == "choice":
+        graded = {"verdict": "correct" if choice == item["answer"] else "wrong", "feedback": item["explain"]}
+    else:
+        graded = quiz.grade(_text(d), item, text)
+    results = record_answer(attempt, d["id"], q, graded["verdict"], len(qs))
+    passed = results.count("correct") >= quiz.PASS
     if passed:
         set_known(d["id"], True)
     return templates.TemplateResponse(request, "_quiz_answered.html", {
-        "i": q, "item": qs[q], "choice": choice, "results": results, "passed": passed,
-        "done": None not in results, "n": len(qs), "pass": quiz.PASS, "term": {"term": term}})
+        "i": q, "item": item, "choice": choice, "text": text, **graded, "results": results,
+        "passed": passed, "done": None not in results, "n": len(qs), "pass": quiz.PASS,
+        "term": {"term": term}})
 
 
 # --- graph ---

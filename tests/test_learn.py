@@ -51,9 +51,9 @@ def test_strip_citations_keeps_unknown_brackets():
 
 def test_quiz_answers_count_first_try_only(tmp_path, monkeypatch):
     monkeypatch.setattr(learn, "PROGRESS", tmp_path / "p.db")
-    learn.record_answer("a1", "d", 0, True)
-    learn.record_answer("a1", "d", 0, False)  # a second click on the same question is ignored
-    assert learn.record_answer("a1", "d", 2, False) == [True, None, False]
+    learn.record_answer("a1", "d", 0, "correct", 3)
+    learn.record_answer("a1", "d", 0, "wrong", 3)  # a second answer to the same question is ignored
+    assert learn.record_answer("a1", "d", 2, "partly", 3) == ["correct", None, "partly"]
 
 
 def test_graph_edges_go_from_need_to_definition():

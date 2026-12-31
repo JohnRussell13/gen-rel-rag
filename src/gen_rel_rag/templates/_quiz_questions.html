@@ -1,15 +1,28 @@
+<div hx-vals='{"attempt": "{{ attempt }}", "set": {{ set }}}'>
 {% for item in questions %}
 {% set i = loop.index0 %}
 <div class="q" id="q{{ i }}">
-  <div class="label">Question {{ i + 1 }} of {{ questions | length }}</div>
+  <div class="label">Question {{ i + 1 }} of {{ questions | length }}{% if item.type == "open" %} · in your own words{% endif %}</div>
   <p>{{ item.question }}</p>
+  {% if item.type == "choice" %}
   <div class="options">
     {% for o in item.options %}
     <button type="button" hx-post="/learn/quiz/{{ term.term | urlencode }}/answer" hx-target="#q{{ i }}" hx-swap="outerHTML"
             hx-vals='{"q": {{ i }}, "choice": {{ loop.index0 }}}'>{{ o }}</button>
     {% endfor %}
   </div>
+  {% else %}
+  <form class="open" hx-post="/learn/quiz/{{ term.term | urlencode }}/answer" hx-target="#q{{ i }}" hx-swap="outerHTML"
+        hx-vals='{"q": {{ i }}}' hx-indicator="#grading{{ i }}" hx-disabled-elt="find button, find textarea">
+    <textarea name="text" rows="3" placeholder="Your answer (LaTeX in $...$ is fine)" required></textarea>
+    <div class="row"><button type="submit" class="secondary">Check</button>
+      <span id="grading{{ i }}" class="wait">Grading against the definition…</span></div>
+  </form>
+  {% endif %}
 </div>
 {% else %}
-<p class="none">The model could not write valid questions for this definition. Reload to try again.</p>
+<p class="none">The model could not write valid questions for this definition. Try "New questions".</p>
 {% endfor %}
+</div>
+<div id="score" hx-swap-oob="true">{% include "_quiz_score.html" %}</div>
+<div id="retry" hx-swap-oob="true"></div>
