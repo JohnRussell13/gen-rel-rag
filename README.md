@@ -2,7 +2,7 @@
 
 A retrieval-augmented question-answering agent over LaTeX lecture notes on general relativity
 and its mathematical foundations (manifolds, bundles, connections, spinors, field equations),
-with an evaluation suite. Everything runs locally and free: open models through Ollama,
+with an evaluation suite, and a learning web app built on the notes' term graph. Everything runs locally and free: open models through Ollama,
 Postgres + pgvector in Docker, Arize Phoenix for traces and experiments.
 
 The notes themselves are a personal study pack and are not part of this repository; the code runs
@@ -26,7 +26,44 @@ boxes are what scale (many users, many documents) would add.*
 | Traces | OpenTelemetry → Phoenix: one span per graph node and per LLM call (prompt, output, tokens). | `tracing.py` |
 | Evals | Golden set as a Phoenix dataset; every setup is a Phoenix experiment, scored per question. | `experiments.py` (`grr-exp`) |
 | Term graph | The notes mark every defined term (`\defterm`) and every later use (`\useterm`). Neo4j holds the resulting graph (228 terms, 723 "uses" edges) under the chapter → section hierarchy, with chapter-to-chapter dependency edges and LLM-written section and chapter summaries. | `graph.py` (`grr-graph`) |
+| Learning app | Web app on the term graph: knowledge map, definition cards, a chat with the agent about the open definition, LLM-written quizzes, a prerequisite graph. See [Learning app](#learning-app). | `learn.py`, `quiz.py`, `quiz_review.py` |
 | Graph in retrieval | Search mode `graph`: hybrid top 5, plus up to 3 definitions of the terms those chunks use. `--global`: broad questions are answered from the 17 chapter summaries instead of searched chunks (GraphRAG map-reduces over its summaries; these fit one prompt). | `search.py`, `generate.py` |
+
+## Learning app
+
+`grr-api` also serves a small learning app at `/learn` (FastAPI + Jinja templates + htmx, math
+rendered by KaTeX with the notes' own macros parsed from the LaTeX preamble). The unit of
+learning is a **definition box**: terms defined together (subspace and product topology) are
+learned together, so the 228 terms become 120 entries.
+
+| View | What it does |
+|---|---|
+| Learn | Knowledge map (chapter → section → definition, in reading order) and a card per definition: the definition, the notes' intuition box, what it needs and what it unlocks, worked examples. Each definition is *known*, *ready* (everything it needs is known) or *locked*; progress lives in a local SQLite file. |
+| Chat | "Ask the notes" next to the card: the RAG agent with the open definition pinned as its first source. One LangGraph thread per card, so follow-ups work. |
+| Quiz | Per definition, 1 multiple-choice and 2 free-text questions, written by the local model from the definition, its intuition box and its worked examples. Free-text answers are graded by the model against the same material (correct / partly / wrong, with feedback). 2 correct answers mark the definition known. "New questions" writes another set, avoiding earlier ones. |
+| Graph | Every definition and what it needs (vis-network), coloured by status, filtered by chapter or section. Left-to-right layout (column = longest chain of prerequisites) or a free network. |
+
+How the pieces are built:
+
+- **Prerequisites come from the term graph.** Definition A needs B when one of A's terms uses one
+  of B's. For these notes the result is a DAG: all 342 arrows point back in the notes. Other notes
+  might have cycles, so on load each cycle is broken at its most forward-pointing arrow. That arrow
+  stays in Neo4j (graph RAG still sees it) and is drawn dashed in the app, but does not lock
+  anything.
+- **Quiz output is constrained.** The model fills a JSON schema with exact list sizes; questions
+  that list their options in the question text are rejected; LaTeX backslashes are repaired
+  before JSON parsing (`\textbf` would otherwise become a tab and "extbf"). Sets are cached by the
+  material's hash.
+- **Bad questions are flagged, then judged offline.** Under each answered question the student
+  can flag it with a comment. `grr-quiz-review` uploads the flags to Phoenix as a dataset and runs
+  a judge model as an experiment: `flag_confirmed`, `grader_agrees` (the app's grade against the
+  judge) and the kind of problem (bad question, wrong model answer, unfair grade), split by
+  question type. It is the small-scale version of logging events to a stream and judging them in
+  a batch job with a stronger model.
+- **Known limit:** a 3B model writes plausible but sometimes wrong questions and model answers
+  (e.g. a multiple-choice question with three correct options). Grounding the questions in the
+  notes' own examples helped more than prompt rules; a bigger model is the real fix, and the
+  flags measure the difference.
 
 ## Evaluation
 
@@ -164,6 +201,13 @@ MATCH p = (:Chapter)-[:USES]->(:Chapter) RETURN p      // which chapter builds o
 MATCH p = (:Term {name: 'geodesic'})-[:USES*]->(:Term) RETURN p   // all prerequisites
 ```
 
+Learning app (needs Postgres and Neo4j loaded as above):
+
+```bash
+uv run grr-api                                         # http://localhost:8000/learn
+uv run --group tracing grr-quiz-review                 # judge flagged questions (--model M)
+```
+
 The reranker needs `--group rerank` (fastembed, about 1 GB model download on first use).
 Tests: `uv run --group dev pytest`.
 
@@ -177,6 +221,8 @@ src/gen_rel_rag/
   tracing.py                            Phoenix / OpenTelemetry
   experiments.py metrics.py             evals: Phoenix experiments, metric formulas
   graph.py                              term graph in Neo4j
+  learn.py quiz.py quiz_review.py       learning app: pages, quizzes, flag review
+  templates/ static/                    its Jinja templates and CSS
 tests/                                  unit tests (no database or model needed)
 docs/architecture.png
 ```
