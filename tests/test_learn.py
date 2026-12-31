@@ -47,3 +47,18 @@ def test_progress_is_stored(tmp_path, monkeypatch):
 def test_strip_citations_keeps_unknown_brackets():
     text = "A chart is a map [notes/a#def:chart]. See [1] [notes/b#x]."
     assert learn.strip_citations(text, ["notes/a#def:chart", "notes/b#x"]) == "A chart is a map. See [1]."
+
+
+def test_quiz_answers_count_first_try_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(learn, "PROGRESS", tmp_path / "p.db")
+    learn.record_answer("a1", "d", 0, True)
+    learn.record_answer("a1", "d", 0, False)  # a second click on the same question is ignored
+    assert learn.record_answer("a1", "d", 2, False) == [True, None, False]
+
+
+def test_graph_edges_go_from_need_to_definition():
+    defs = {"t": {"name": "Topology", "terms": ["topology"], "needs": [], "num": 1, "chapter": "Topology"},
+            "c": {"name": "Continuous", "terms": ["continuous"], "needs": ["t"], "num": 1, "chapter": "Topology"}}
+    g = learn.graph_data(defs, {"t": "known", "c": "ready"})
+    assert g["edges"] == [{"from": "t", "to": "c"}]
+    assert [n["status"] for n in g["nodes"]] == ["known", "ready"]

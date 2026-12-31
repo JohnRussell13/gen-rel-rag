@@ -19,6 +19,7 @@ import json
 import os
 import re
 import sqlite3
+import uuid
 from contextlib import closing
 from functools import cache
 from pathlib import Path
@@ -30,7 +31,7 @@ from fastapi.templating import Jinja2Templates
 
 from langgraph.checkpoint.memory import InMemorySaver
 
-from . import agent, db, generate, graph
+from . import agent, db, generate, graph, quiz
 
 HERE = Path(__file__).parent
 PREAMBLE = Path("corpus/gr-notes/preamble.tex")
@@ -186,6 +187,8 @@ def _progress():
     PROGRESS.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(PROGRESS)
     con.execute("CREATE TABLE IF NOT EXISTS known (def_id TEXT PRIMARY KEY, at TEXT NOT NULL)")
+    con.execute("CREATE TABLE IF NOT EXISTS answers (attempt TEXT, def_id TEXT, q INTEGER, correct INTEGER,"
+                " at TEXT NOT NULL, PRIMARY KEY (attempt, q))")
     return con
 
 
@@ -202,6 +205,16 @@ def set_known(def_id: str, value: bool) -> None:
             con.execute("DELETE FROM known WHERE def_id = ?", (def_id,))
 
 
+def record_answer(attempt: str, def_id: str, q: int, correct: bool) -> list[bool | None]:
+    """Store one answer (the first per question counts) and return the attempt's
+    results so far, one entry per question (None = not answered yet)."""
+    with closing(_progress()) as con, con:
+        con.execute("INSERT OR IGNORE INTO answers VALUES (?, ?, ?, ?, datetime('now'))",
+                    (attempt, def_id, q, int(correct)))
+        rows = dict(con.execute("SELECT q, correct FROM answers WHERE attempt = ?", (attempt,)).fetchall())
+    return [None if i not in rows else bool(rows[i]) for i in range(quiz.QUESTIONS)]
+
+
 # --- pages ---
 
 
@@ -215,6 +228,15 @@ def _resolve(name: str | None, data: dict) -> tuple[dict, str]:
     return defs[by_term[name]], name
 
 
+def _page() -> dict:
+    return {"css_v": int((HERE / "static/learn.css").stat().st_mtime), "macros": json.dumps(macros())}
+
+
+def _progress_bar(status: dict[str, str]) -> dict:
+    n = sum(s == "known" for s in status.values())
+    return {"known": n, "total": len(status), "pct": round(100 * n / max(len(status), 1))}
+
+
 @router.get("/learn", response_class=HTMLResponse)
 @router.get("/learn/term/{name}", response_class=HTMLResponse)
 def learn(request: Request, name: str | None = None) -> HTMLResponse:
@@ -225,9 +247,8 @@ def learn(request: Request, name: str | None = None) -> HTMLResponse:
     with db.connect() as conn:
         c = card(conn, d, defs, status, term)
     ready = sorted((x for x in defs.values() if status[x["id"]] == "ready"), key=lambda x: x["order"])
-    n_known = sum(s == "known" for s in status.values())
-    ctx = {"term": c, "css_v": int((HERE / "static/learn.css").stat().st_mtime), "tree": tree(defs, status), "macros": json.dumps(macros()),
-           "progress": {"known": n_known, "total": len(defs), "pct": round(100 * n_known / len(defs))},
+    ctx = {"term": c, **_page(), "view": "learn", "tree": tree(defs, status),
+           "progress": _progress_bar(status),
            "next": [{"name": x["name"], "link": x["terms"][0], "chapter": x["chapter"]} for x in ready[:5]]}
     if request.headers.get("HX-Request") and request.headers.get("HX-Target") == "card":
         return templates.TemplateResponse(request, "_card.html", ctx)
@@ -266,3 +287,71 @@ def ask(request: Request, name: str, question: str = Form(..., min_length=1),
     return templates.TemplateResponse(request, "_chat_turn.html", {
         "question": question, "answer": strip_citations(text, ids),
         "not_found": generate.is_refusal(text), "cited": cited})
+
+
+# --- quiz ---
+
+
+def _quiz_questions(d: dict) -> list[dict]:
+    with db.connect() as conn:
+        text = conn.execute("SELECT text FROM chunks WHERE id = %s", (d["id"],)).fetchone()[0]
+    return quiz.questions(d["id"], text)
+
+
+@router.get("/learn/quiz/{name}", response_class=HTMLResponse)
+def quiz_page(request: Request, name: str) -> HTMLResponse:
+    """The page; the questions load after it (hx-trigger=load), since writing them
+    the first time takes the model a while."""
+    data = definitions()
+    defs = data["defs"]
+    d, term = _resolve(name, data)
+    status = statuses(defs, known() & defs.keys())
+    with db.connect() as conn:
+        c = card(conn, d, defs, status, term)
+    return templates.TemplateResponse(request, "quiz.html", {
+        "term": c, **_page(), "view": "quiz", "progress": _progress_bar(status),
+        "attempt": str(uuid.uuid4()), "n": quiz.QUESTIONS, "pass": quiz.PASS})
+
+
+@router.get("/learn/quiz/{name}/questions", response_class=HTMLResponse)
+def quiz_questions(request: Request, name: str) -> HTMLResponse:
+    d, term = _resolve(name, definitions())
+    return templates.TemplateResponse(request, "_quiz_questions.html", {
+        "questions": _quiz_questions(d), "term": {"term": term}})
+
+
+@router.post("/learn/quiz/{name}/answer", response_class=HTMLResponse)
+def quiz_answer(request: Request, name: str, attempt: str = Form(...), q: int = Form(...),
+                choice: int = Form(...)) -> HTMLResponse:
+    d, term = _resolve(name, definitions())
+    qs = _quiz_questions(d)
+    if not 0 <= q < len(qs):
+        raise HTTPException(422, "no such question")
+    results = record_answer(attempt, d["id"], q, choice == qs[q]["answer"])
+    passed = sum(r is True for r in results) >= quiz.PASS
+    if passed:
+        set_known(d["id"], True)
+    return templates.TemplateResponse(request, "_quiz_answered.html", {
+        "i": q, "item": qs[q], "choice": choice, "results": results, "passed": passed,
+        "done": None not in results, "n": len(qs), "pass": quiz.PASS, "term": {"term": term}})
+
+
+# --- graph ---
+
+
+def graph_data(defs: dict, status: dict[str, str]) -> dict:
+    """vis-network nodes (definitions) and edges (needs -> definition)."""
+    return {"nodes": [{"id": i, "label": d["name"], "status": status[i], "link": d["terms"][0],
+                       "title": f"{d['num'] or ''} {d['chapter'] or ''}".strip()} for i, d in defs.items()],
+            "edges": [{"from": n, "to": i} for i, d in defs.items() for n in d["needs"]]}
+
+
+@router.get("/learn/graph", response_class=HTMLResponse)
+def graph_page(request: Request, term: str | None = None) -> HTMLResponse:
+    data = definitions()
+    defs = data["defs"]
+    d, t = _resolve(term, data)
+    status = statuses(defs, known() & defs.keys())
+    return templates.TemplateResponse(request, "graph.html", {
+        "term": {"term": t, "id": d["id"], "name": d["name"]}, **_page(), "view": "graph",
+        "progress": _progress_bar(status), "graph": json.dumps(graph_data(defs, status))})

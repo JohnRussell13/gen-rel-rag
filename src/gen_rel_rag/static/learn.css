@@ -101,3 +101,34 @@ main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px; align-item
 .chat .wait { display: none; font-size: 13px; color: var(--faint); padding: 0 18px 8px; }
 .chat .wait.htmx-request { display: block; }
 @media (max-width: 700px) { .chat { position: static; max-height: none; max-width: none; } }
+
+/* quiz */
+.actions a.button { font-size: 14px; padding: 11px 18px; border-radius: 10px; text-decoration: none; }
+.actions a.primary { background: var(--ink); color: #fff; font-weight: 600; }
+.quiz { flex: 999 1 560px; min-width: 0; padding: 28px 32px; display: flex; flex-direction: column; gap: 20px; }
+.quiz h1 { margin: 6px 0 0; font-size: 34px; font-weight: 600; letter-spacing: -0.01em; }
+.q { border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+.q p { font-size: 16px; line-height: 1.6; margin: 0 0 12px; }
+.options { display: flex; flex-direction: column; gap: 8px; }
+.options button { font: inherit; font-size: 15px; text-align: left; padding: 11px 14px; border-radius: 8px;
+                  border: 1px solid #DADAD4; background: #fff; color: var(--ink); cursor: pointer; }
+.options button:hover:not(:disabled) { background: #F6F6F3; }
+.options button:disabled { cursor: default; color: var(--muted); }
+.options button.right { border-color: #2E7D4F; background: #EEF7F1; color: var(--ink); }
+.options button.wrong { border-color: #B3261E; background: #FBEFEE; color: var(--ink); }
+.feedback { margin-top: 12px; font-size: 15px; line-height: 1.55; }
+.feedback.ok b { color: #2E7D4F; } .feedback.bad b { color: #B3261E; }
+.side { flex: 1 1 280px; max-width: 340px; padding: 18px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; }
+.side p { margin: 0; }
+.score { display: flex; flex-direction: column; gap: 6px; }
+.score > div { display: flex; justify-content: space-between; }
+.score span:last-child { color: var(--faint); }
+.score .ok { color: #2E7D4F !important; } .score .bad { color: #B3261E !important; }
+.score .passed { color: #2E7D4F; font-weight: 600; }
+
+/* graph */
+.graph { flex: 1 1 100%; padding: 18px; }
+.graph-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; margin-bottom: 10px; }
+.graph-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.graph-head .legend { margin: 0; }
+#net { height: calc(100vh - 170px); min-height: 480px; border: 1px solid #ECECE7; border-radius: 10px; }

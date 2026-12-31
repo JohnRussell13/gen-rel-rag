@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ term.name }}{% endblock %} · General relativity</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="/static/learn.css?v={{ css_v }}">
+<script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script>
+  // render the notes' math, with their own macros, on load and after every card swap
+  const MACROS = {{ macros | safe }};
+  function renderMath(el) {
+    if (!window.renderMathInElement) return;
+    renderMathInElement(el, { macros: { ...MACROS }, throwOnError: false,
+      delimiters: [{left: "\\[", right: "\\]", display: true}, {left: "$$", right: "$$", display: true},
+                   {left: "\\(", right: "\\)", display: false}, {left: "$", right: "$", display: false}] });
+  }
+  document.addEventListener("DOMContentLoaded", () => renderMath(document.body));
+</script>
+{% block head %}{% endblock %}
+</head>
+<body>
+<header>
+  <div class="brand">General relativity</div>
+  <nav aria-label="Views">
+    <a href="/learn/term/{{ term.term | urlencode }}" {% if view == "learn" %}class="on"{% endif %}>Learn</a>
+    <a href="/learn/quiz/{{ term.term | urlencode }}" {% if view == "quiz" %}class="on"{% endif %}>Quiz</a>
+    <a href="/learn/graph?term={{ term.term | urlencode }}" {% if view == "graph" %}class="on"{% endif %}>Graph</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="progress" id="progress"><span><b>{{ progress.known }}</b> of {{ progress.total }} definitions known</span>
+    <div class="bar"><div style="width: {{ progress.pct }}%"></div></div></div>
+</header>
+{% block body %}{% endblock %}
+</body>
+</html>

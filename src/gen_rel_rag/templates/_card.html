@@ -53,7 +53,8 @@
   <button type="submit" class="secondary">Mark as not known</button>
   {% else %}
   <input type="hidden" name="value" value="true">
-  <button type="submit" class="primary">I know this</button>
+  <a class="button primary" href="/learn/quiz/{{ term.term | urlencode }}">Quiz me</a>
+  <button type="submit" class="secondary">I know this</button>
   {% if term.status == "locked" %}<span class="state">Locked: learn what it needs first.</span>{% endif %}
   {% endif %}
 </form>
