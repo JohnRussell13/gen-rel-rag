@@ -63,3 +63,20 @@ def test_graph_edges_go_from_need_to_definition():
     assert g["edges"] == [{"from": "t", "to": "c"}]
     assert [n["status"] for n in g["nodes"]] == ["known", "ready"]
     assert [n["group"] for n in g["nodes"]] == ["Topology|", "Topology|Maps"]
+
+
+def test_break_cycles_leaves_a_dag_alone():
+    assert learn.break_cycles({"a": [], "b": ["a"], "c": ["a", "b"]}, {"a": 0, "b": 1, "c": 2}) == set()
+
+
+def test_break_cycles_drops_the_forward_reference():
+    # a needs c (defined later): the cycle a -> c -> b -> a is broken there
+    needs = {"a": ["c"], "b": ["a"], "c": ["b"]}
+    assert learn.break_cycles(needs, {"a": 0, "b": 1, "c": 2}) == {("c", "a")}
+    assert needs == {"a": ["c"], "b": ["a"], "c": ["b"]}  # input not changed
+
+
+def test_break_cycles_handles_several_cycles():
+    needs = {"a": ["b"], "b": ["a"], "c": ["d"], "d": ["c"], "e": ["a", "c"]}
+    order = {"a": 0, "b": 1, "c": 2, "d": 3, "e": 4}
+    assert learn.break_cycles(needs, order) == {("b", "a"), ("d", "c")}

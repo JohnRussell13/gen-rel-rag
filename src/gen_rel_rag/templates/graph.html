@@ -48,11 +48,18 @@
     physics: false,
     interaction: {hover: true, tooltipDelay: 150}};
 
-  // column = length of the longest chain of shown prerequisites (nodes come in reading order)
+  // column = length of the longest chain of shown prerequisites. Arrows that closed a
+  // cycle ("loop", dropped on the server) are drawn dashed and ignored here, so this
+  // always terminates; Kahn's algorithm does not rely on the nodes' order.
   function levels(nodes, edges) {
-    const needs = {}, level = {};
-    edges.forEach((e) => (needs[e.to] ||= []).push(e.from));
-    nodes.forEach((n) => (level[n.id] = Math.max(-1, ...(needs[n.id] || []).map((m) => level[m])) + 1));
+    const level = {}, indeg = {}, out = {};
+    nodes.forEach((n) => { level[n.id] = 0; indeg[n.id] = 0; out[n.id] = []; });
+    edges.filter((e) => !e.loop).forEach((e) => { out[e.from].push(e.to); indeg[e.to]++; });
+    const queue = nodes.filter((n) => !indeg[n.id]).map((n) => n.id);
+    while (queue.length) {
+      const m = queue.shift();
+      out[m].forEach((t) => { level[t] = Math.max(level[t], level[m] + 1); if (!--indeg[t]) queue.push(t); });
+    }
     return level;
   }
   const byId = Object.fromEntries(G.nodes.map((n) => [n.id, n]));
@@ -69,7 +76,7 @@
     const level = levels(nodes, edges);
     if (net) net.destroy();
     net = new vis.Network(el, {nodes: new vis.DataSet(nodes.map((n) => ({...node(n), level: level[n.id]}))),
-                               edges: new vis.DataSet(edges)}, options);
+                               edges: new vis.DataSet(edges.map((e) => e.loop ? {...e, dashes: true, title: "closes a cycle: not counted as a prerequisite"} : e))}, options);
     net.once("afterDrawing", () => (shown.has(OPEN) && nodes.length > 30 ? net.focus(OPEN, {scale: 0.9}) : net.fit()));
     net.on("click", (e) => { if (e.nodes.length) location.href = "/learn/term/" + encodeURIComponent(byId[e.nodes[0]].link); });
     net.on("hoverNode", () => (el.style.cursor = "pointer"));
