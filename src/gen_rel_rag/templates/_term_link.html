@@ -1,0 +1,2 @@
+<a class="term{% if name == term.name %} on{% endif %}" data-term="{{ name }}" href="/learn/term/{{ name | urlencode }}"
+   hx-get="/learn/term/{{ name | urlencode }}" hx-target="#card" hx-push-url="true"><span class="dot"></span>{{ name }}</a>

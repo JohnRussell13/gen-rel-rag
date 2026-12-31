@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ term.name }} · General relativity</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="/static/learn.css">
+<script src="https://cdn.jsdelivr.net/npm/htmx.org@2.0.4/dist/htmx.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script>
+  // render the notes' math, with their own macros, on load and after every card swap
+  const MACROS = {{ macros | safe }};
+  function renderMath(el) {
+    if (!window.renderMathInElement) return;
+    renderMathInElement(el, { macros: { ...MACROS }, throwOnError: false,
+      delimiters: [{left: "\\[", right: "\\]", display: true}, {left: "$$", right: "$$", display: true},
+                   {left: "$", right: "$", display: false}] });
+  }
+  document.addEventListener("DOMContentLoaded", () => renderMath(document.body));
+  document.addEventListener("htmx:afterSwap", (e) => {
+    renderMath(e.detail.target);
+    document.querySelectorAll(".term.on").forEach((a) => a.classList.remove("on"));
+    const name = e.detail.target.querySelector("h1")?.dataset.term;
+    document.querySelectorAll(".term").forEach((a) => { if (a.dataset.term === name) a.classList.add("on"); });
+  });
+</script>
+</head>
+<body>
+<header>
+  <div class="brand">General relativity</div>
+  <nav aria-label="Views">
+    <a href="/learn" class="on">Learn</a>
+    <a class="off" aria-disabled="true">Quiz</a>
+    <a class="off" aria-disabled="true">Graph</a>
+  </nav>
+</header>
+<main>
+  <section class="panel map" aria-label="Knowledge map">
+    <h2>Knowledge map</h2>
+    {% for ch in tree %}
+    {% set here = term.chapter == ch.chapter %}
+    <details {% if here %}open{% endif %}>
+      <summary><span class="t">{% if ch.num %}{{ ch.num }} {% endif %}{{ ch.chapter }}</span><span class="n">{{ ch.size }}</span></summary>
+      {% for name in ch.intro %}{% include "_term_link.html" %}{% endfor %}
+      {% for s in ch.sections if s.terms %}
+        <div class="section">{{ s.name }}</div>
+        {% for name in s.terms %}{% include "_term_link.html" %}{% endfor %}
+      {% endfor %}
+    </details>
+    {% endfor %}
+  </section>
+  <article id="card" class="panel card" aria-label="Term card">
+    {% include "_card.html" %}
+  </article>
+</main>
+</body>
+</html>

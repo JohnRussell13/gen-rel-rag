@@ -15,6 +15,7 @@ POST /ask
   thread_id  agent only: send back the id from a previous answer to ask a
              follow-up in the same conversation (history is kept in memory)
 GET /health  database reachable, number of chunks
+GET /learn   the learning web app (learn.py): knowledge map + term cards
 
 The handlers are plain `def`, so FastAPI runs them in its thread pool: the
 Ollama and Postgres calls block, and each request gets its own connection.
@@ -24,10 +25,11 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
+from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import BaseModel, Field
 
-from . import agent, db, generate, search, tracing
+from . import agent, db, generate, learn, search, tracing
 
 
 @asynccontextmanager
@@ -40,6 +42,8 @@ app = FastAPI(lifespan=lifespan, title="gen-rel-rag",
               description="Questions about LaTeX notes on general relativity, "
                           "answered from the notes with citations.")
 _threads = InMemorySaver()  # conversation state per thread_id, for the agent
+app.mount("/static", StaticFiles(directory=learn.HERE / "static"), name="static")
+app.include_router(learn.router)  # the learning web app: /learn
 
 
 class AskRequest(BaseModel):
