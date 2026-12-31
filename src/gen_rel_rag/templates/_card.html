@@ -1,6 +1,9 @@
 <div>
   <div class="crumb">{% if term.num %}Chapter {{ term.num }} {% endif %}{{ term.chapter }}{% if term.section %} › {{ term.section }}{% endif %}</div>
-  <h1 data-term="{{ term.name }}">{{ term.name[:1] | upper }}{{ term.name[1:] }}</h1>
+  <h1 data-def="{{ term.id }}">{{ term.name }}</h1>
+  {% if term.terms | length > 1 %}
+  <div class="defines">Defines: {% for t in term.terms %}{% if t == term.term %}<b>{{ t }}</b>{% else %}{{ t }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>
+  {% endif %}
 </div>
 
 {% macro blocks(bs) %}
@@ -10,10 +13,18 @@
   {% endfor %}
 {% endmacro %}
 
+{% macro tags(ts, kind, empty) %}
+  <div class="tags">
+    {% for t in ts %}
+    <a class="tag {{ kind }}" href="/learn/term/{{ t.link | urlencode }}" hx-get="/learn/term/{{ t.link | urlencode }}" hx-target="#card" hx-push-url="true"><span class="dot {{ t.status }}"></span>{{ t.name }}</a>
+    {% else %}<span class="none">{{ empty }}</span>{% endfor %}
+  </div>
+{% endmacro %}
+
 <div class="box">
-  <div class="label">{{ term.def_title }}</div>
+  <div class="label">{{ term.kind_title }}</div>
   {{ blocks(term.definition) }}
-  <div class="src mono">{{ term.def_id }}</div>
+  <div class="src mono">{{ term.id }}</div>
 </div>
 
 {% if term.intuition %}
@@ -24,29 +35,25 @@
 {% endif %}
 
 <div class="cols">
-  <div>
-    <div class="label">Needs</div>
-    <div class="tags">
-      {% for n in term.needs %}
-      <a class="tag need" href="/learn/term/{{ n | urlencode }}" hx-get="/learn/term/{{ n | urlencode }}" hx-target="#card" hx-push-url="true"><span class="dot"></span>{{ n }}</a>
-      {% else %}<span class="none">Nothing: a starting point.</span>{% endfor %}
-    </div>
-  </div>
-  <div>
-    <div class="label">Unlocks</div>
-    <div class="tags">
-      {% for u in term.unlocks %}
-      <a class="tag unlock" href="/learn/term/{{ u | urlencode }}" hx-get="/learn/term/{{ u | urlencode }}" hx-target="#card" hx-push-url="true">{{ u }}</a>
-      {% else %}<span class="none">No later term builds on it.</span>{% endfor %}
-    </div>
-  </div>
+  <div><div class="label">Needs</div>{{ tags(term.needs_tags, "need", "Nothing: a starting point.") }}</div>
+  <div><div class="label">Unlocks</div>{{ tags(term.unlocks_tags, "unlock", "Nothing later builds on it.") }}</div>
 </div>
 
 {% if term.examples %}
 <div>
   <div class="label">Examples in the notes</div>
-  <div class="examples">
-    {% for e in term.examples %}<span>{{ e.title }}</span>{% endfor %}
-  </div>
+  <div class="examples">{% for e in term.examples %}<span>{{ e.title }}</span>{% endfor %}</div>
 </div>
 {% endif %}
+
+<form class="actions" method="post" action="/learn/known/{{ term.term | urlencode }}">
+  {% if term.status == "known" %}
+  <input type="hidden" name="value" value="false">
+  <span class="state">You know this.</span>
+  <button type="submit" class="secondary">Mark as not known</button>
+  {% else %}
+  <input type="hidden" name="value" value="true">
+  <button type="submit" class="primary">I know this</button>
+  {% if term.status == "locked" %}<span class="state">Locked: learn what it needs first.</span>{% endif %}
+  {% endif %}
+</form>

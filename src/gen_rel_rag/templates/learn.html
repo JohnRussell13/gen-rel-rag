@@ -23,9 +23,8 @@
   document.addEventListener("DOMContentLoaded", () => renderMath(document.body));
   document.addEventListener("htmx:afterSwap", (e) => {
     renderMath(e.detail.target);
-    document.querySelectorAll(".term.on").forEach((a) => a.classList.remove("on"));
-    const name = e.detail.target.querySelector("h1")?.dataset.term;
-    document.querySelectorAll(".term").forEach((a) => { if (a.dataset.term === name) a.classList.add("on"); });
+    const id = e.detail.target.querySelector("h1")?.dataset.def;
+    document.querySelectorAll(".term").forEach((a) => a.classList.toggle("on", a.dataset.def === id));
   });
 </script>
 </head>
@@ -37,21 +36,28 @@
     <a class="off" aria-disabled="true">Quiz</a>
     <a class="off" aria-disabled="true">Graph</a>
   </nav>
+  <div class="spacer"></div>
+  <div class="progress"><span><b>{{ progress.known }}</b> of {{ progress.total }} definitions known</span>
+    <div class="bar"><div style="width: {{ progress.pct }}%"></div></div></div>
 </header>
 <main>
   <section class="panel map" aria-label="Knowledge map">
     <h2>Knowledge map</h2>
+    <div class="legend"><span><span class="dot known"></span>known</span><span><span class="dot ready"></span>ready</span><span><span class="dot locked"></span>locked</span></div>
     {% for ch in tree %}
-    {% set here = term.chapter == ch.chapter %}
-    <details {% if here %}open{% endif %}>
-      <summary><span class="t">{% if ch.num %}{{ ch.num }} {% endif %}{{ ch.chapter }}</span><span class="n">{{ ch.size }}</span></summary>
-      {% for name in ch.intro %}{% include "_term_link.html" %}{% endfor %}
-      {% for s in ch.sections if s.terms %}
-        <div class="section">{{ s.name }}</div>
-        {% for name in s.terms %}{% include "_term_link.html" %}{% endfor %}
+    <details {% if term.chapter == ch.chapter %}open{% endif %}>
+      <summary><span class="t">{% if ch.num %}{{ ch.num }} {% endif %}{{ ch.chapter }}</span><span class="n">{{ ch.known }}/{{ ch.size }}</span></summary>
+      {% for s in ch.sections %}
+        {% if s.name %}<div class="section">{{ s.name }}</div>{% endif %}
+        {% for d in s.defs %}{% include "_term_link.html" %}{% endfor %}
       {% endfor %}
     </details>
     {% endfor %}
+    <div class="next">
+      <div class="label">Learn next</div>
+      {% for x in next %}<a href="/learn/term/{{ x.link | urlencode }}" hx-get="/learn/term/{{ x.link | urlencode }}" hx-target="#card" hx-push-url="true">{{ x.name }} <span>· {{ x.chapter }}</span></a>
+      {% else %}<span class="none">Nothing ready: mark what you know.</span>{% endfor %}
+    </div>
   </section>
   <article id="card" class="panel card" aria-label="Term card">
     {% include "_card.html" %}

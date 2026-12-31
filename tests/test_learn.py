@@ -19,3 +19,26 @@ def test_macros_keeps_math_commands_with_nested_braces(tmp_path):
 def test_chapter_number_from_chunk_id():
     assert learn.chapter_number("notes/ch09-connections.tex#def:gauge potential") == 9
     assert learn.chapter_number("examples/ex01.tex#exm4") is None
+
+
+def test_entry_name_joins_terms_and_shortens_long_lists():
+    assert learn.entry_name(["Hausdorff"]) == "Hausdorff"
+    assert learn.entry_name(["subspace topology", "product topology"]) == \
+        "Subspace topology and product topology"
+    assert learn.entry_name(["a", "b", "c"]) == "A, b and c"
+    assert learn.entry_name(["topology", "open set", "closed set", "closure"]) == "Topology +3"
+
+
+def test_statuses_known_ready_locked():
+    defs = {"t": {"needs": []}, "c": {"needs": ["t"]}, "m": {"needs": ["t", "c"]}}
+    assert learn.statuses(defs, set()) == {"t": "ready", "c": "locked", "m": "locked"}
+    assert learn.statuses(defs, {"t"}) == {"t": "known", "c": "ready", "m": "locked"}
+
+
+def test_progress_is_stored(tmp_path, monkeypatch):
+    monkeypatch.setattr(learn, "PROGRESS", tmp_path / "p.db")
+    learn.set_known("x", True)
+    learn.set_known("x", True)  # idempotent
+    learn.set_known("y", True)
+    learn.set_known("y", False)
+    assert learn.known() == {"x"}
