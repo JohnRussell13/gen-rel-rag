@@ -1,12 +1,14 @@
 """grr-exp: benchmarks as Phoenix experiments (needs the Phoenix server).
 
-    grr-exp retrieval [-m MODE] [-n CANDIDATES]        no LLM, seconds
-    grr-exp answers [--pipeline plain|agent] [-m MODE]  LLM, minutes
-                    [--no-ragas]                        (uv groups: tracing, ragas)
+    grr-exp retrieval [-m MODE] [-n CANDIDATES] [-k K]  no LLM, seconds
+    grr-exp answers [--pipeline plain|agent|global]     LLM, minutes
+                    [-m MODE] [--no-ragas]              (uv groups: tracing, ragas)
+    (both: [--split SPLIT], e.g. prereq or global)
     grr-exp summary                                     mean score per experiment
 
 The golden set is uploaded as a Phoenix *dataset* (one per version of the file),
-split into in_scope and out_of_scope. Each run is one *experiment*: a task runs
+with splits in_scope / out_of_scope / global, plus one per question type (lookup,
+follow-up, vague, prereq, ...). Each run is one *experiment*: a task runs
 every example, evaluators score each result, and Phoenix stores the rows and
 shows experiments side by side: http://localhost:6006 -> Datasets -> Experiments.
 
@@ -14,7 +16,8 @@ Evaluators (formulas in metrics.py). An evaluator returns the label "n/a" and
 no score where it does not apply (e.g. faithfulness of a refusal), so averages
 leave those rows out.
 
-  retrieval  hit@5, recall@5, precision@5, MRR, nDCG@5 (in_scope split only)
+  retrieval  hit@k, recall@k, precision@k, MRR, nDCG@k (in_scope split by default;
+             k = 5, or 8 to compare hybrid with graph mode's 5 + 3 chunks)
   answers    refusal ok      refused exactly when the question is out of scope
              similarity      cosine(answer, golden answer), embeddings
              gold in sources a gold chunk was among the chunks given to the model
@@ -50,7 +53,15 @@ def examples(path: Path) -> list[dict]:
     return [{"input": {"question": r["question"], "history": r.get("history", [])},
              "output": {"gold": r["gold"], "answer": r["answer"], "in_scope": r["in_scope"]},
              "metadata": {"n": r["n"], "type": r.get("type", "")},
-             "splits": "in_scope" if r["in_scope"] else "out_of_scope"} for r in rows]
+             "splits": [split(r)] + ([r["type"]] if r.get("type") and r["type"] != split(r) else [])}
+            for r in rows]
+
+
+def split(row: dict) -> str:
+    """global: broad questions with no gold chunks (answered from summaries)."""
+    if row.get("type") == "global":
+        return "global"
+    return "in_scope" if row["in_scope"] else "out_of_scope"
 
 
 def dataset_name(path: Path) -> str:
@@ -73,28 +84,29 @@ NA = {"label": "n/a"}  # "does not apply": a label without a score
 # --- retrieval evaluators: output = ranked ids, expected = example output ---
 
 
-def hit(output, expected) -> float:
-    return metrics.hit_at_k(output, set(expected["gold"]), K)
+def retrieval_evaluators(k: int = K) -> dict:
+    g = lambda expected: set(expected["gold"])  # noqa: E731
+
+    def hit(output, expected) -> float:
+        return metrics.hit_at_k(output, g(expected), k)
+
+    def recall(output, expected) -> float:
+        return metrics.recall_at_k(output, g(expected), k)
+
+    def precision(output, expected) -> float:
+        return metrics.precision_at_k(output, g(expected), k)
+
+    def mrr(output, expected) -> float:
+        return metrics.reciprocal_rank(output, g(expected))
+
+    def ndcg(output, expected) -> float:
+        return metrics.ndcg_at_k(output, g(expected), k)
+
+    return {f"hit@{k}": hit, f"recall@{k}": recall, f"precision@{k}": precision,
+            "mrr": mrr, f"ndcg@{k}": ndcg}
 
 
-def recall(output, expected) -> float:
-    return metrics.recall_at_k(output, set(expected["gold"]), K)
-
-
-def precision(output, expected) -> float:
-    return metrics.precision_at_k(output, set(expected["gold"]), K)
-
-
-def mrr(output, expected) -> float:
-    return metrics.reciprocal_rank(output, set(expected["gold"]))
-
-
-def ndcg(output, expected) -> float:
-    return metrics.ndcg_at_k(output, set(expected["gold"]), K)
-
-
-RETRIEVAL = {f"hit@{K}": hit, f"recall@{K}": recall, f"precision@{K}": precision,
-             "mrr": mrr, f"ndcg@{K}": ndcg}
+RETRIEVAL = retrieval_evaluators(K)
 
 
 # --- answer evaluators: output = {answer, chunk_ids, steps} ---
@@ -116,13 +128,13 @@ def similarity(output, expected):
 
 
 def gold_in_sources(output, expected):
-    if not expected["in_scope"]:
+    if not expected["in_scope"] or not expected["gold"]:
         return NA
     return float(bool(set(expected["gold"]) & set(output["chunk_ids"])))
 
 
 def cites_gold(output, expected):
-    if not _answered(output, expected):
+    if not _answered(output, expected) or not expected["gold"]:
         return NA
     return float(bool(set(expected["gold"]) & set(metrics.citations(output["answer"]))))
 
@@ -185,20 +197,21 @@ def ragas_evaluators(conn, model: str) -> dict:
     llm = llm_factory(model, provider="openai",
                       client=OpenAI(base_url="http://localhost:11434/v1", api_key="ollama"))
     faith, ctx_recall = Faithfulness(llm=llm), ContextRecall(llm=llm)
-    texts = lambda ids: [c["text"] for c in generate.fetch(conn, ids)]  # noqa: E731
+    def texts(output) -> list[str]:  # global answers carry their summaries as contexts
+        return output.get("contexts") or [c["text"] for c in generate.fetch(conn, output["chunk_ids"])]
 
     def faithfulness(input, output, expected):
         if not _answered(output, expected):
             return NA
         r = faith.score(user_input=input["question"], response=output["answer"],
-                               retrieved_contexts=texts(output["chunk_ids"]))
+                        retrieved_contexts=texts(output))
         return r.value
 
     def context_recall(input, output, expected):
         if not expected["in_scope"]:
             return NA
         r = ctx_recall.score(user_input=input["question"], reference=expected["answer"],
-                                    retrieved_contexts=texts(output["chunk_ids"]))
+                             retrieved_contexts=texts(output))
         return r.value
 
     return {"faithfulness": faithfulness, "context recall": context_recall}
@@ -217,6 +230,9 @@ def answer_task(conn, pipeline: str, mode: str, model: str):
                 "tokens": generate.USAGE["prompt_tokens"] + generate.USAGE["output_tokens"]}
 
     def run(input) -> dict:
+        if pipeline == "global":  # chapter summaries instead of search; one LLM call
+            r = generate.answer_global(input["question"], model)
+            return {"answer": r["answer"], "chunk_ids": r["retrieved"], "contexts": r["contexts"]}
         if graph is None:  # plain: one search, one LLM call; no chat history
             ids = search.search(conn, input["question"], K, mode)
             text = generate.generate_answer(input["question"], generate.fetch(conn, ids), model)
@@ -231,6 +247,11 @@ def answer_task(conn, pipeline: str, mode: str, model: str):
         return {"answer": final["answer"], "chunk_ids": final["chunk_ids"], "steps": steps}
 
     return task
+
+
+def _split_note(x: dict) -> str:
+    meta = x.get("metadata") or {}
+    return f", split {meta['split']}" if meta.get("split") else ""
 
 
 def summary(client, path: Path) -> None:
@@ -257,7 +278,7 @@ def summary(client, path: Path) -> None:
         secs = [(datetime.fromisoformat(t["end_time"]) - datetime.fromisoformat(t["start_time"]))
                 .total_seconds() for t in e["task_runs"]]
         runs = f"{len(e['task_runs'])}/{x['example_count']} runs"
-        print(f"{x['name']}  ({runs}, median {statistics.median(secs):.2f}s per question)")
+        print(f"{x['name']}  ({runs}{_split_note(x)}, median {statistics.median(secs):.2f}s per question)")
         for k, v in scores.items():
             extra = "  " + ", ".join(f"{a} {n}" for a, n in labels[k].most_common()) if labels[k] else ""
             print(f"  {k:<16} {sum(v) / len(v):6.2f}   (n={len(v)}){extra}")
@@ -272,7 +293,10 @@ def main() -> None:
     ap.add_argument("-m", "--mode", choices=search.MODES, default="hybrid")
     ap.add_argument("-n", "--candidates", type=int, default=search.CANDIDATES,
                     help="retrieval: chunks each retriever returns before fusion (and reranking)")
-    ap.add_argument("--pipeline", choices=["plain", "agent"], default="plain")
+    ap.add_argument("-k", type=int, default=K,
+                    help="retrieval: the k of hit@k etc. (8 = graph mode's 5 + 3)")
+    ap.add_argument("--split", help="only this split, e.g. prereq, global, in_scope")
+    ap.add_argument("--pipeline", choices=["plain", "agent", "global"], default="plain")
     ap.add_argument("--model", default=generate.MODEL, help="answering model (also the Ragas judge)")
     ap.add_argument("--no-ragas", action="store_true", help="skip the Ragas LLM evaluators")
     ap.add_argument("--name", help="experiment name (default: from the settings)")
@@ -287,24 +311,29 @@ def main() -> None:
     tracing.setup()  # with GRR_TRACE=1, the agent's node and LLM spans go to Phoenix too
     with db.connect() as conn:
         if args.what == "retrieval":
-            ds = dataset(client, args.golden, splits=["in_scope"])
+            ds = dataset(client, args.golden, splits=[args.split or "in_scope"])
             fn = search.MODES[args.mode]
             task = lambda input: fn(conn, input["question"], args.candidates)[:DEPTH]  # noqa: E731
-            name, evaluators = f"{args.mode}-n{args.candidates}", RETRIEVAL
-            meta = {"mode": args.mode, "k": K, "candidates": args.candidates}
+            evaluators = retrieval_evaluators(args.k)
+            name = f"{args.mode}-n{args.candidates}" + (f"-at{args.k}" if args.k != K else "")
+            meta = {"mode": args.mode, "k": args.k, "candidates": args.candidates}
         else:
-            ds = dataset(client, args.golden)
+            ds = dataset(client, args.golden, splits=[args.split] if args.split else None)
             task = answer_task(conn, args.pipeline, args.mode, args.model)
             evaluators = dict(ANSWERS)
             if args.pipeline == "agent":
                 evaluators |= AGENT
             if not args.no_ragas:
                 evaluators |= ragas_evaluators(conn, args.model)
-            name = f"{args.pipeline}-{args.mode}"
+            name = "global" if args.pipeline == "global" else f"{args.pipeline}-{args.mode}"
             golden = [e["output"]["answer"] for e in ds.examples if e["output"]["in_scope"]]
             floor = metrics.mean_pairwise_cosine(embed.embed_symmetric(golden))
             meta = {"pipeline": args.pipeline, "mode": args.mode, "model": args.model, "k": K,
                     "similarity_floor": round(floor, 3)}
+        if args.split:
+            meta["split"] = args.split
+        if args.split:
+            name += f"-{args.split}"
         client.experiments.run_experiment(dataset=ds, task=task, evaluators=evaluators,
                                           experiment_name=args.name or name, experiment_metadata=meta,
                                           dry_run=args.dry_run, timeout=600)

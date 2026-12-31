@@ -73,11 +73,30 @@ def reranked(conn, question: str, n: int = CANDIDATES, kinds=None, source=None) 
     return rerank.rerank(conn, question, hybrid(conn, question, n, kinds, source))
 
 
-MODES = {"hybrid": hybrid, "dense": dense, "sparse": sparse, "rerank": reranked}
+EXTRA = 3  # definitions the graph mode adds after the top k
+
+
+def expanded(conn, question: str, n: int = CANDIDATES, kinds=None, source=None,
+             top_k: int = 5) -> list[str]:
+    """Hybrid top k, then the definitions of the terms those chunks use (term graph in
+    Neo4j), then the rest of the hybrid ranking."""
+    from . import graph  # lazy: needs the Neo4j container
+
+    ranked = hybrid(conn, question, n, kinds, source)
+    head = ranked[:top_k]
+    extra = graph.expand(head, EXTRA)
+    return head + extra + [i for i in ranked[top_k:] if i not in extra]
+
+
+MODES = {"hybrid": hybrid, "dense": dense, "sparse": sparse, "rerank": reranked,
+         "graph": expanded}
 
 
 def search(conn, question: str, top_k: int = 5, mode: str = "hybrid",
            kinds=None, source=None) -> list[str]:
+    """Top k chunk ids; mode "graph" gives up to EXTRA more (the added definitions)."""
+    if mode == "graph":
+        return expanded(conn, question, kinds=kinds, source=source, top_k=top_k)[:top_k + EXTRA]
     return MODES[mode](conn, question, kinds=kinds, source=source)[:top_k]
 
 

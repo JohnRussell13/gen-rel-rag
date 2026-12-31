@@ -8,7 +8,10 @@ POST /ask
   question   the user's question
   pipeline   "agent" (default: condense, retrieve, grade, retry, generate)
              or "plain" (one search, one LLM call)
-  mode       search mode: hybrid (default), dense, sparse, rerank
+  mode       search mode: hybrid (default), dense, sparse, rerank, graph
+             (graph: hybrid + definitions of the terms the top chunks use)
+  scope      "local" (default: answer from searched chunks) or "global"
+             (broad question: answer from the chapter summaries)
   thread_id  agent only: send back the id from a previous answer to ask a
              follow-up in the same conversation (history is kept in memory)
 GET /health  database reachable, number of chunks
@@ -43,6 +46,7 @@ class AskRequest(BaseModel):
     question: str = Field(min_length=1, examples=["What is a Killing vector field?"])
     pipeline: str = Field("agent", pattern="^(agent|plain)$")
     mode: str = "hybrid"
+    scope: str = Field("local", pattern="^(local|global)$")
     thread_id: str | None = None
 
 
@@ -71,7 +75,10 @@ def ask(req: AskRequest) -> AskResponse:
     if req.mode not in search.MODES:
         raise HTTPException(422, f"mode must be one of {sorted(search.MODES)}")
     with db.connect() as conn:
-        if req.pipeline == "plain":
+        if req.scope == "global":
+            r = generate.answer_global(req.question)
+            text, ids, understood, thread = r["answer"], r["retrieved"], None, None
+        elif req.pipeline == "plain":
             r = generate.answer(conn, req.question, mode=req.mode)
             text, ids, understood, thread = r["answer"], r["retrieved"], None, None
         else:

@@ -25,7 +25,8 @@ boxes are what scale (many users, many documents) would add.*
 | API | FastAPI `POST /ask` (agent or plain, `thread_id` for follow-ups), `GET /health`. | `api.py` (`grr-api`) |
 | Traces | OpenTelemetry → Phoenix: one span per graph node and per LLM call (prompt, output, tokens). | `tracing.py` |
 | Evals | Golden set as a Phoenix dataset; every setup is a Phoenix experiment, scored per question. | `experiments.py` (`grr-exp`) |
-| Term graph | The notes mark every defined term (`\defterm`) and every later use (`\useterm`). Neo4j holds the resulting graph (228 terms, 723 "uses" edges) under the chapter → section hierarchy, for visual exploration and, later, graph-based retrieval. | `graph.py` (`grr-graph`) |
+| Term graph | The notes mark every defined term (`\defterm`) and every later use (`\useterm`). Neo4j holds the resulting graph (228 terms, 723 "uses" edges) under the chapter → section hierarchy, with chapter-to-chapter dependency edges and LLM-written section and chapter summaries. | `graph.py` (`grr-graph`) |
+| Graph in retrieval | Search mode `graph`: hybrid top 5, plus up to 3 definitions of the terms those chunks use. `--global`: broad questions are answered from the 17 chapter summaries instead of searched chunks (GraphRAG map-reduces over its summaries; these fit one prompt). | `search.py`, `generate.py` |
 
 ## Evaluation
 
@@ -58,6 +59,24 @@ Answers (all 35 questions; Ragas metrics over the 30 answerable ones):
 | agent | 1.00 | 0.87 | 0.87 | 0.67 | 0.59 | 0.83 | 2.6 | 2253 | 38 s |
 | agent + retry fix | 0.97 | 0.87 | 0.87 | 0.66 | — | — | 2.5 | 1989 | 40 s |
 
+Term graph (45-question set: 5 new *prerequisite* questions, whose answer needs the definition
+of a term the question does not name, and 5 new *global* questions about the notes as a whole):
+
+| Retrieval, 8 chunks each | recall@8, prerequisite | recall@8, all 35 answerable | hit@8, all |
+|---|---|---|---|
+| hybrid | 0.17 | **0.71** | **0.86** |
+| hybrid top 5 + 3 graph definitions | **0.60** | 0.69 | 0.80 |
+
+| Answers | context recall | faithfulness | similarity | time |
+|---|---|---|---|---|
+| prerequisite: plain hybrid | 0.38 | 0.37 | 0.88 | 21 s |
+| prerequisite: plain graph | **0.75** | 0.34 | 0.90 | 28 s |
+| global: plain hybrid | 0.60 | 0.50 | 0.87 | 25 s |
+| global: `--global` (chapter summaries) | **0.87** | 0.57 | 0.87 | 7 s |
+
+Five questions per row is a demo, not a benchmark, and the prerequisite gold comes from the
+same markup the graph is built from.
+
 Agent components: the grader was right on 30 of 35 questions (24 true positives, 6 true
 negatives, 3 false positives, 2 false negatives). 8 questions triggered a retry: 6 found nothing
 new and 2 were unneeded. The retry fix skips the second grade when the retry returns the same
@@ -86,6 +105,14 @@ noise of 35 questions). The similarity floor (mean similarity between unrelated 
   rediscovered the chapters, and its lower levels had no meaningful topic. Notes written with
   care already carry their topic hierarchy, so the graph uses chapter → section → term; Leiden
   is for corpora without one.
+- **The graph helps the questions it was built for, and only those.** Adding the definitions of
+  used terms raises prerequisite recall from 0.17 to 0.60, but on ordinary lookups the 3 added
+  chunks push out hybrid's ranks 6–8, which sometimes held the gold (hit@8 0.86 → 0.80). So it is
+  a mode, not the default. With 8 sources the 3B model also stopped citing in 4 of 5 answers:
+  more context is not free for a small model.
+- **Summaries beat search for questions about the whole.** For "what route do the notes take"
+  questions, the chapter summaries cover the golden answer far better than 5 searched chunks
+  (context recall 0.60 → 0.87), in a third of the time (no embedding or search).
 - **Incomplete gold labels look like grader errors.** A "false positive" turned out to be a
   correct chunk missing from the gold list, which is why the golden set lists every answering chunk.
 
@@ -125,8 +152,15 @@ docker compose up -d graph
 uv run grr-graph load                                  # data/chunks.jsonl -> Neo4j
 ```
 
+```bash
+uv run grr-graph summarize                             # LLM names + summaries, cached
+uv run grr-ask -m graph "What is a gauge potential?"   # + definitions of used terms
+uv run grr-ask --global "Which physics topics do the notes cover?"
+```
+
 ```cypher
 MATCH (c:Chapter) RETURN c ORDER BY c.order            // double-click to drill down
+MATCH p = (:Chapter)-[:USES]->(:Chapter) RETURN p      // which chapter builds on which
 MATCH p = (:Term {name: 'geodesic'})-[:USES*]->(:Term) RETURN p   // all prerequisites
 ```
 

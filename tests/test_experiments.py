@@ -10,14 +10,15 @@ def test_examples_keep_gold_as_list_and_split_by_scope(tmp_path):
         {"n": 2, "question": "q2", "answer": "a2", "gold": [], "in_scope": False}]))
     ex = experiments.examples(p)
     assert ex[0]["output"]["gold"] == ["x#1", "x#2"]
-    assert [e["splits"] for e in ex] == ["in_scope", "out_of_scope"]
+    assert [e["splits"] for e in ex] == [["in_scope"], ["out_of_scope"]]
 
 
 def test_evaluators_score_ranked_ids_against_gold():
     expected = {"gold": ["b"]}
     ranked = ["a", "b", "c", "d", "e"]
-    assert experiments.hit(ranked, expected) == 1.0
-    assert experiments.mrr(ranked, expected) == 0.5
+    assert experiments.RETRIEVAL["hit@5"](ranked, expected) == 1.0
+    assert experiments.RETRIEVAL["mrr"](ranked, expected) == 0.5
+    assert experiments.retrieval_evaluators(1)["hit@1"](ranked, expected) == 0.0
 
 
 def _steps(*searches_and_grades):
@@ -55,3 +56,18 @@ def test_answer_evaluators_skip_where_they_do_not_apply():
     assert experiments.gold_in_sources(refusal, out_of_scope) == experiments.NA
     answer = {"answer": "It is X [n.tex#a] and Y [n.tex#z].", "chunk_ids": ["n.tex#a"]}
     assert experiments.citations_valid(answer) == 0.0
+
+
+def test_splits_and_gold_free_questions(tmp_path):
+    import json
+    from gen_rel_rag import experiments as ex
+    rows = [{"n": 1, "question": "q", "answer": "a", "gold": ["x"], "in_scope": True, "type": "prereq"},
+            {"n": 2, "question": "q", "answer": "a", "gold": [], "in_scope": True, "type": "global"},
+            {"n": 3, "question": "q", "answer": "", "gold": [], "in_scope": False, "type": "out-of-scope"}]
+    p = tmp_path / "g.jsonl"
+    p.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert [e["splits"] for e in ex.examples(p)] == [["in_scope", "prereq"], ["global"],
+                                                      ["out_of_scope", "out-of-scope"]]
+    expected = {"gold": [], "in_scope": True, "answer": "a"}
+    assert ex.gold_in_sources({"chunk_ids": ["chapter:X"]}, expected) == ex.NA
+    assert ex.cites_gold({"answer": "x [chapter:X]", "chunk_ids": []}, expected) == ex.NA

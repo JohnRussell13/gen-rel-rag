@@ -116,6 +116,22 @@ def answer(conn, question: str, top_k: int = 5, model: str = MODEL, **search_kw)
     }
 
 
+def answer_global(question: str, model: str = MODEL) -> dict:
+    """--global: answer a broad question from the chapter summaries (term graph), not
+    from searched chunks. GraphRAG map-reduces over its summaries because they do not
+    fit one prompt; these notes' 17 chapter summaries do, so one call suffices."""
+    from . import graph  # lazy: needs the Neo4j container
+
+    t0 = time.perf_counter()
+    sources = graph.summaries()
+    text = generate_answer(question, sources, model)
+    ids = [s["id"] for s in sources]
+    return {"question": question, "answer": text, "not_found": is_refusal(text),
+            "retrieved": ids, "cited": cited_ids(text, ids), "model": model,
+            "retrieve_s": 0.0, "generate_s": round(time.perf_counter() - t0, 2),
+            "contexts": [s["text"] for s in sources]}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Ask the GR notes a question.")
     ap.add_argument("question")
@@ -124,6 +140,8 @@ def main() -> None:
     ap.add_argument("--kind", action="append", dest="kinds", metavar="KIND")
     ap.add_argument("--source", choices=["notes", "examples"])
     ap.add_argument("--model", default=MODEL)
+    ap.add_argument("--global", dest="scope_global", action="store_true",
+                    help="broad question: answer from the chapter summaries, not from search")
     args = ap.parse_args()
 
     tracing.setup()
@@ -131,8 +149,9 @@ def main() -> None:
     # together, with the LLM span from llm() nested under it.
     root = _tracer.start_as_current_span("grr-ask") if _tracer else contextlib.nullcontext()
     with db.connect() as conn, root as span:
-        r = answer(conn, args.question, args.top_k, args.model,
-                   mode=args.mode, kinds=args.kinds, source=args.source)
+        r = (answer_global(args.question, args.model) if args.scope_global else
+             answer(conn, args.question, args.top_k, args.model,
+                    mode=args.mode, kinds=args.kinds, source=args.source))
         if span is not None and span.is_recording():
             span.set_attribute("openinference.span.kind", "CHAIN")
             span.set_attribute("input.value", args.question)
