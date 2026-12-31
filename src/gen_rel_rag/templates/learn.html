@@ -18,14 +18,22 @@
     if (!window.renderMathInElement) return;
     renderMathInElement(el, { macros: { ...MACROS }, throwOnError: false,
       delimiters: [{left: "\\[", right: "\\]", display: true}, {left: "$$", right: "$$", display: true},
-                   {left: "$", right: "$", display: false}] });
+                   {left: "\\(", right: "\\)", display: false}, {left: "$", right: "$", display: false}] });
   }
   document.addEventListener("DOMContentLoaded", () => renderMath(document.body));
   document.addEventListener("htmx:afterSwap", (e) => {
     renderMath(e.detail.target);
-    const id = e.detail.target.querySelector("h1")?.dataset.def;
-    document.querySelectorAll(".term").forEach((a) => a.classList.toggle("on", a.dataset.def === id));
+    if (e.detail.target.id === "log") { e.detail.target.scrollTop = e.detail.target.scrollHeight; return; }
+    // a new card: highlight it in the map, and start a fresh chat about it
+    const h1 = e.detail.target.querySelector("h1");
+    document.querySelectorAll(".term").forEach((a) => a.classList.toggle("on", a.dataset.def === h1?.dataset.def));
+    document.getElementById("log").innerHTML = "";
+    chatThread = crypto.randomUUID();
+    document.getElementById("about").textContent = "About: " + h1.textContent;
   });
+  // the chat asks about whichever definition the card shows
+  let chatThread = crypto.randomUUID();  // one conversation per opened card
+  const openTerm = () => document.querySelector("#card h1").dataset.term;
 </script>
 </head>
 <body>
@@ -62,6 +70,16 @@
   <article id="card" class="panel card" aria-label="Term card">
     {% include "_card.html" %}
   </article>
+  <aside class="panel chat" aria-label="Ask the notes">
+    <div class="head"><h2>Ask the notes</h2><div class="about" id="about">About: {{ term.name }}</div></div>
+    <div class="log" id="log"></div>
+    <div class="wait" id="wait">Searching the notes and writing an answer…</div>
+    <form hx-post="" hx-target="#log" hx-swap="beforeend" hx-indicator="#wait" hx-disabled-elt="find input" hx-vals="js:{thread: chatThread}"
+          hx-on::config-request="event.detail.path = '/learn/ask/' + encodeURIComponent(openTerm())"
+          hx-on::after-request="if (event.detail.successful) this.reset()">
+      <input name="question" placeholder="Ask about this definition" aria-label="Ask about this definition" autocomplete="off" required>
+    </form>
+  </aside>
 </main>
 </body>
 </html>

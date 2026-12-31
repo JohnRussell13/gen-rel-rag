@@ -80,3 +80,24 @@ main { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px 24px; align-item
 .actions .primary { background: var(--ink); color: #fff; border: 0; font-weight: 600; }
 .actions .secondary { background: #fff; color: var(--ink); border: 1px solid #DADAD4; }
 .actions .state { font-size: 14px; color: var(--muted); }
+
+/* chat: "Ask the notes" */
+.chat { flex: 1 1 320px; max-width: 380px; display: flex; flex-direction: column; position: sticky; top: 16px;
+        max-height: calc(100vh - 100px); }
+.chat .head { padding: 18px 18px 12px; border-bottom: 1px solid #ECECE7; }
+.chat h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.chat .about { margin-top: 4px; font-size: 13px; color: var(--faint); }
+.chat .log { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px;
+             font-size: 14px; line-height: 1.55; }
+.msg { max-width: 92%; padding: 10px 14px; white-space: pre-wrap; }
+.msg.me { align-self: flex-end; max-width: 85%; border-radius: 12px 12px 4px 12px; background: var(--ink); color: #fff; }
+.msg.bot { border-radius: 12px 12px 12px 4px; background: var(--ground); }
+.msg.muted { color: var(--muted); }
+.cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; white-space: normal; }
+.cites > * { font-size: 11px; padding: 3px 6px; border-radius: 3px; background: #fff; border: 1px solid #DADAD4;
+             text-decoration: none; color: var(--ink); }
+.chat form { margin: 0 14px 14px; display: flex; gap: 8px; padding: 10px 12px; border: 1px solid #DADAD4; border-radius: 10px; }
+.chat input { border: 0; outline: 0; font: inherit; font-size: 14px; flex: 1; background: transparent; min-width: 0; }
+.chat .wait { display: none; font-size: 13px; color: var(--faint); padding: 0 18px 8px; }
+.chat .wait.htmx-request { display: block; }
+@media (max-width: 700px) { .chat { position: static; max-height: none; max-width: none; } }

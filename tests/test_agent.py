@@ -33,3 +33,8 @@ def test_retry_with_same_chunks_skips_the_second_grade(monkeypatch):
 def test_retry_with_new_chunks_is_graded(monkeypatch):
     assert _run(monkeypatch, [["a", "b", "c", "d", "e"], ["v", "w", "x", "y", "z"]]) == [
         "condense", "retrieve", "grade", "rewrite", "retrieve", "grade", "generate"]
+
+
+def test_pinned_chunk_comes_first_once():
+    assert agent.pinned("d", ["a", "d", "b", "c", "e", "f"], 5) == ["d", "a", "b", "c", "e"]
+    assert agent.pinned(None, ["a", "b"], 5) == ["a", "b"]

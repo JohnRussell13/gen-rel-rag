@@ -6,6 +6,10 @@ Server-rendered HTML (Jinja2 templates) with htmx: clicking a term in the map
 swaps only the card. Math is rendered in the browser by KaTeX, with the notes'
 own macros (\\R, \\Vect, \\Cinf, ...) parsed from the LaTeX preamble.
 
+The chat panel ("Ask the notes") runs the RAG agent about the open definition: its
+chunk is always the first source, then the best search hits. Each card gets its own
+conversation (a LangGraph thread), so follow-ups ("why is it needed?") work.
+
 Data: the tree, prerequisites ("needs") and what a definition unlocks come from
 the term graph in Neo4j; chunk text (definition, comment box, examples) from
 Postgres; which definitions you know from a small SQLite file (data/progress.db).
@@ -24,7 +28,9 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from . import db, graph
+from langgraph.checkpoint.memory import InMemorySaver
+
+from . import agent, db, generate, graph
 
 HERE = Path(__file__).parent
 PREAMBLE = Path("corpus/gr-notes/preamble.tex")
@@ -233,3 +239,30 @@ def mark(name: str, value: bool = Form(...)) -> RedirectResponse:
     d, term = _resolve(name, definitions())
     set_known(d["id"], value)
     return RedirectResponse(f"/learn/term/{quote(term)}", status_code=303)
+
+
+# --- chat: questions about the open definition ---
+
+_chats = InMemorySaver()  # conversation per thread (one per opened card); lost on restart
+
+
+def strip_citations(text: str, ids: list[str]) -> str:
+    """Drop the [chunk id] markers; the panel shows the cited sources below the answer."""
+    return re.sub(r"\s*\[([^\[\]]+)\]", lambda m: "" if m.group(1) in ids else m.group(0), text).strip()
+
+
+@router.post("/learn/ask/{name}", response_class=HTMLResponse)
+def ask(request: Request, name: str, question: str = Form(..., min_length=1),
+        thread: str = Form(..., min_length=1)) -> HTMLResponse:
+    data = definitions()
+    d, _ = _resolve(name, data)
+    with db.connect() as conn:
+        s = agent.build(conn, checkpointer=_chats).invoke(
+            {"question": f"About {d['name'].lower()}: {question}", "pin": d["id"]},
+            {"configurable": {"thread_id": thread}})
+    text, ids, defs = s["answer"], s["chunk_ids"], data["defs"]
+    cited = [{"id": i, "name": defs[i]["name"] if i in defs else None,
+              "link": defs[i]["terms"][0] if i in defs else None} for i in generate.cited_ids(text, ids)]
+    return templates.TemplateResponse(request, "_chat_turn.html", {
+        "question": question, "answer": strip_citations(text, ids),
+        "not_found": generate.is_refusal(text), "cited": cited})

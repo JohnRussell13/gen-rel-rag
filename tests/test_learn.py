@@ -42,3 +42,8 @@ def test_progress_is_stored(tmp_path, monkeypatch):
     learn.set_known("y", True)
     learn.set_known("y", False)
     assert learn.known() == {"x"}
+
+
+def test_strip_citations_keeps_unknown_brackets():
+    text = "A chart is a map [notes/a#def:chart]. See [1] [notes/b#x]."
+    assert learn.strip_citations(text, ["notes/a#def:chart", "notes/b#x"]) == "A chart is a map. See [1]."

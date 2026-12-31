@@ -1,6 +1,6 @@
 <div>
   <div class="crumb">{% if term.num %}Chapter {{ term.num }} {% endif %}{{ term.chapter }}{% if term.section %} › {{ term.section }}{% endif %}</div>
-  <h1 data-def="{{ term.id }}">{{ term.name }}</h1>
+  <h1 data-def="{{ term.id }}" data-term="{{ term.term }}">{{ term.name }}</h1>
   {% if term.terms | length > 1 %}
   <div class="defines">Defines: {% for t in term.terms %}{% if t == term.term %}<b>{{ t }}</b>{% else %}{{ t }}{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>
   {% endif %}
